@@ -5,6 +5,9 @@ on:
     - cron: '0 12 * * 1'   # lunes 9:00 Argentina (UTC-3)
   workflow_dispatch:
 
+env:
+  TZ: America/Argentina/Buenos_Aires
+
 permissions:
   contents: write
 
@@ -23,3 +26,4 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: .
           publish_branch: gh-pages
+          
