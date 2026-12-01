@@ -577,8 +577,14 @@ def main():
         print(f"[aviso] alternativa_teatral falló, se omite esa fuente: {e}")
         obras_sin_fecha = []
 
+    html = generar_html(eventos_semana, args.dias, obras_sin_fecha)
     with open(args.out, "w", encoding="utf-8") as f:
-        f.write(generar_html(eventos_semana, args.dias, obras_sin_fecha))
+        f.write(html)
+
+    # Copia como index.html para que la URL raíz del sitio (sin /reporte.html
+    # al final) también muestre el reporte directamente.
+    with open("index.html", "w", encoding="utf-8") as f:
+        f.write(html)
 
     with open("eventos.json", "w", encoding="utf-8") as f:
         json.dump([asdict(e) | {"fecha": e.fecha.isoformat() if e.fecha else None}
