@@ -1475,6 +1475,9 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
   .no-scrollbar {{ -ms-overflow-style: none; scrollbar-width: none; }}
   .leaflet-popup-content-wrapper {{ border-radius: 14px; padding: 2px; }}
   .leaflet-popup-content {{ margin: 10px 12px; font-family: 'Inter', system-ui, sans-serif; }}
+  html.dark .leaflet-tile-pane {{
+    filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+  }}
 </style>
 </head>
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased min-h-screen">
@@ -1624,23 +1627,12 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
   const seccionMapa = document.getElementById('seccion-mapa');
   const contenedorEventos = document.getElementById('contenedor-eventos');
 
-  // Inicializar Mapa Leaflet
+  // Inicializar Mapa Leaflet (OpenStreetMap sin API Key)
   const map = L.map('mapa-caba', {{ scrollWheelZoom: false }}).setView([-34.6037, -58.3816], 12);
-  let tileLayer = null;
-
-  function actualizarTilesMapa() {{
-    const isDark = document.documentElement.classList.contains('dark');
-    const url = isDark
-      ? 'https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png'
-      : 'https://{{s}}.basemaps.cartocdn.com/rastertiles/voyager/{{z}}/{{x}}/{{y}}{{r}}.png';
-    if (tileLayer) map.removeLayer(tileLayer);
-    tileLayer = L.tileLayer(url, {{
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-      subdomains: 'abcd',
-      maxZoom: 19
-    }}).addTo(map);
-  }}
-  actualizarTilesMapa();
+  L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19
+  }}).addTo(map);
 
   const markersLayer = L.layerGroup().addTo(map);
   const markersByIdx = {{}};
@@ -1748,7 +1740,6 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
   document.getElementById('theme-toggle').addEventListener('click', () => {{
     const isDark = document.documentElement.classList.toggle('dark');
     localStorage.theme = isDark ? 'dark' : 'light';
-    actualizarTilesMapa();
   }});
 
   function aplicarFiltros() {{
