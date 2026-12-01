@@ -1,14 +1,19 @@
 """
 Agenda Cultural Semanal — Buenos Aires
 ---------------------------------------
-Scraper multi-fuente + generador de reporte HTML moderno con Tailwind CSS.
+Scraper multi-fuente + geocodificador CABA + generador de web interactiva
+con Tailwind CSS, filtros en tiempo real y mapa interactivo Leaflet.
 """
 
+import os
 import re
 import html
 import json
+import time
+import hashlib
 import argparse
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, asdict
 from typing import Optional
@@ -40,6 +45,16 @@ HEADERS = {
 
 DIAS_SEMANA = ("Lun", "Mar", "Mie", "Jue", "Vie", "Sab", "Dom")
 
+DIAS_NOMBRE_A_NUM = {
+    "lunes": 0, "lun": 0,
+    "martes": 1, "mar": 1,
+    "miercoles": 2, "miércoles": 2, "mie": 2, "mié": 2,
+    "jueves": 3, "jue": 3,
+    "viernes": 4, "vie": 4,
+    "sabado": 5, "sábado": 5, "sab": 5, "sáb": 5,
+    "domingo": 6, "dom": 6,
+}
+
 MESES = {
     "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5, "junio": 6,
     "julio": 7, "agosto": 8, "septiembre": 9, "setiembre": 9, "octubre": 10,
@@ -49,6 +64,186 @@ MESES = {
 MESES_ABREV = {
     "ene": 1, "feb": 2, "mar": 3, "abr": 4, "may": 5, "jun": 6,
     "jul": 7, "ago": 8, "sep": 9, "set": 9, "oct": 10, "nov": 11, "dic": 12,
+}
+
+# Diccionario de espacios culturales, salas, estadios y clubes de CABA
+LUGARES_CABA: dict[str, tuple[float, float, str]] = {
+    "under club": (-34.5858, -58.4357, "Under Club (Palermo)"),
+    "niceto club": (-34.5867, -58.4369, "Niceto Club (Palermo)"),
+    "niceto bar": (-34.5869, -58.4371, "Niceto Bar (Palermo)"),
+    "la tangente": (-34.5852, -58.4351, "La Tangente (Palermo)"),
+    "makena": (-34.5844, -58.4335, "Makena Cantina Club (Palermo)"),
+    "lucille": (-34.5841, -58.4342, "Club Lucille (Palermo)"),
+    "thelonious": (-34.5819, -58.4235, "Thelonious Club (Palermo)"),
+    "bebop club": (-34.5885, -58.4264, "Bebop Club (Palermo)"),
+    "strummer bar": (-34.5892, -58.4321, "Strummer Bar (Palermo)"),
+    "crobar": (-34.5712, -58.4198, "Crobar (Palermo)"),
+    "mandarine park": (-34.5618, -58.4045, "Mandarine Park (Costanera)"),
+    "punta carrasco": (-34.5605, -58.4022, "Punta Carrasco (Costanera)"),
+    "moscu": (-34.5612, -58.4038, "Moscú (Costanera)"),
+    "moscú": (-34.5612, -58.4038, "Moscú (Costanera)"),
+    "planetario": (-34.5697, -58.4116, "Planetario Galileo Galilei (Palermo)"),
+    "hipodromo de palermo": (-34.5679, -58.4238, "Hipódromo de Palermo"),
+    "hipódromo de palermo": (-34.5679, -58.4238, "Hipódromo de Palermo"),
+    "campo argentino de polo": (-34.5707, -58.4268, "Campo Argentino de Polo"),
+    "malba": (-34.5768, -58.4034, "MALBA (Palermo)"),
+    "movistar arena": (-34.5944, -58.4478, "Movistar Arena (Villa Crespo)"),
+    "estadio obras": (-34.5453, -58.4581, "Estadio Obras Sanitarias (Núñez)"),
+    "obras sanitarias": (-34.5453, -58.4581, "Estadio Obras Sanitarias (Núñez)"),
+    "river plate": (-34.5453, -58.4498, "Estadio Monumental (Núñez)"),
+    "monumental": (-34.5453, -58.4498, "Estadio Monumental (Núñez)"),
+    "velez": (-34.6354, -58.5207, "Estadio Vélez Sarsfield (Liniers)"),
+    "vélez": (-34.6354, -58.5207, "Estadio Vélez Sarsfield (Liniers)"),
+    "ferro": (-34.6186, -58.4475, "Estadio Ferro (Caballito)"),
+    "luna park": (-34.6022, -58.3686, "Estadio Luna Park (San Nicolás)"),
+    "teatro colon": (-34.6011, -58.3831, "Teatro Colón (San Nicolás)"),
+    "teatro colón": (-34.6011, -58.3831, "Teatro Colón (San Nicolás)"),
+    "teatro san martin": (-34.6042, -58.3887, "Teatro San Martín (Corrientes)"),
+    "teatro san martín": (-34.6042, -58.3887, "Teatro San Martín (Corrientes)"),
+    "complejo teatral": (-34.6042, -58.3887, "Complejo Teatral de Buenos Aires"),
+    "teatro regio": (-34.5815, -58.4468, "Teatro Regio (Colegiales)"),
+    "teatro alvear": (-34.6041, -58.3901, "Teatro Presidente Alvear (Corrientes)"),
+    "teatro de la ribera": (-34.6388, -58.3612, "Teatro de la Ribera (La Boca)"),
+    "cine teatro el plata": (-34.6584, -58.5015, "Cine Teatro El Plata (Mataderos)"),
+    "teatro gran rex": (-34.6034, -58.3788, "Teatro Gran Rex (Corrientes)"),
+    "gran rex": (-34.6034, -58.3788, "Teatro Gran Rex (Corrientes)"),
+    "teatro opera": (-34.6036, -58.3792, "Teatro Ópera (Corrientes)"),
+    "teatro ópera": (-34.6036, -58.3792, "Teatro Ópera (Corrientes)"),
+    "paseo la plaza": (-34.6044, -58.3899, "Paseo La Plaza (Corrientes)"),
+    "teatro astros": (-34.6039, -58.3775, "Teatro Astros (Corrientes)"),
+    "teatro metropolitan": (-34.6041, -58.3855, "Teatro Metropolitan (Corrientes)"),
+    "teatro picadero": (-34.6052, -58.3924, "Teatro Picadero (Balvanera)"),
+    "teatro maipo": (-34.6025, -58.3779, "Teatro Maipo (Microcentro)"),
+    "teatro cervantes": (-34.5991, -58.3845, "Teatro Nacional Cervantes"),
+    "teatro nacional cervantes": (-34.5991, -58.3845, "Teatro Nacional Cervantes"),
+    "teatro coliseo": (-34.5964, -58.3818, "Teatro Coliseo (Retiro)"),
+    "teatro vorterix": (-34.5772, -58.4449, "Teatro Vorterix (Colegiales)"),
+    "vorterix": (-34.5772, -58.4449, "Teatro Vorterix (Colegiales)"),
+    "groove": (-34.5808, -58.4216, "Groove (Palermo)"),
+    "el teatro flores": (-34.6295, -58.4678, "El Teatro Flores"),
+    "teatro flores": (-34.6295, -58.4678, "El Teatro Flores"),
+    "uniclub": (-34.6032, -58.4136, "Uniclub (Abasto)"),
+    "ciudad cultural konex": (-34.6054, -58.4109, "Ciudad Cultural Konex (Abasto)"),
+    "konex": (-34.6054, -58.4109, "Ciudad Cultural Konex (Abasto)"),
+    "el emergente": (-34.6024, -58.4148, "El Emergente (Abasto)"),
+    "cafe vinilo": (-34.5962, -58.4281, "Café Vinilo (Villa Crespo)"),
+    "café vinilo": (-34.5962, -58.4281, "Café Vinilo (Villa Crespo)"),
+    "timbre 4": (-34.6224, -58.4158, "Timbre 4 (Boedo)"),
+    "galpon de guevara": (-34.5882, -58.4495, "El Galpón de Guevara (Chacarita)"),
+    "galpón de guevara": (-34.5882, -58.4495, "El Galpón de Guevara (Chacarita)"),
+    "art media": (-34.5878, -58.4521, "C Complejo Art Media (Chacarita)"),
+    "complejo art media": (-34.5878, -58.4521, "C Complejo Art Media (Chacarita)"),
+    "centro cultural recoleta": (-34.5863, -58.3917, "Centro Cultural Recoleta"),
+    "cc recoleta": (-34.5863, -58.3917, "Centro Cultural Recoleta"),
+    "bellas artes": (-34.5839, -58.3931, "Museo Nacional de Bellas Artes (Recoleta)"),
+    "palacio libertad": (-34.6033, -58.3698, "Palacio Libertad / ex CCK (San Nicolás)"),
+    "centro cultural kirchner": (-34.6033, -58.3698, "Palacio Libertad / ex CCK"),
+    "cck": (-34.6033, -58.3698, "Palacio Libertad / ex CCK"),
+    "centro cultural borges": (-34.5993, -58.3748, "Centro Cultural Borges (Retiro)"),
+    "centro cultural san martin": (-34.6053, -58.3883, "Centro Cultural San Martín"),
+    "centro cultural san martín": (-34.6053, -58.3883, "Centro Cultural San Martín"),
+    "usina del arte": (-34.6288, -58.3563, "Usina del Arte (La Boca)"),
+    "fundacion proa": (-34.6394, -58.3619, "Fundación Proa (La Boca)"),
+    "fundación proa": (-34.6394, -58.3619, "Fundación Proa (La Boca)"),
+    "museo moderno": (-34.6214, -58.3702, "Museo Moderno (San Telmo)"),
+    "museum live": (-34.6148, -58.3725, "Museum Live (San Telmo)"),
+    "bahrein": (-34.6028, -58.3774, "Bahrein (Microcentro)"),
+    "requiem": (-34.6085, -58.3812, "Réquiem Club (Monserrat)"),
+    "réquiem": (-34.6085, -58.3812, "Réquiem Club (Monserrat)"),
+    "espacio cendas": (-34.5979, -58.4252, "Auditorio Espacio Cendas (Villa Crespo)"),
+    "borges 1975": (-34.5855, -58.4278, "Borges 1975 (Palermo)"),
+    "arkham": (-34.5912, -58.4368, "Arkham Multiespacio (Palermo)"),
+    "la trastienda": (-34.6126, -58.3712, "La Trastienda (San Telmo)"),
+    "nd teatro": (-34.5988, -58.3815, "ND Teatro (Retiro)"),
+    "auditorio belgrano": (-34.5621, -58.4564, "Auditorio de Belgrano"),
+    "teatro astral": (-34.6042, -58.3891, "Teatro Astral (Corrientes)"),
+    "teatro lola membrives": (-34.6043, -58.3912, "Teatro Lola Membrives (Corrientes)"),
+    "teatro liceo": (-34.6091, -58.3865, "Teatro Liceo (Congreso)"),
+    "sala siranush": (-34.5931, -58.4315, "Sala Siranush (Palermo)"),
+    "deseo": (-34.5871, -58.4512, "Deseo (Chacarita)"),
+    "cc matienzo": (-34.5861, -58.4422, "Club Cultural Matienzo (Villa Crespo)"),
+    "club cultural matienzo": (-34.5861, -58.4422, "Club Cultural Matienzo (Villa Crespo)"),
+}
+
+# Coordenadas de los principales barrios de CABA como respaldo
+BARRIOS_CABA: dict[str, tuple[float, float]] = {
+    "palermo": (-34.5781, -58.4265),
+    "recoleta": (-34.5875, -58.3972),
+    "san telmo": (-34.6212, -58.3731),
+    "villa crespo": (-34.5986, -58.4388),
+    "chacarita": (-34.5875, -58.4535),
+    "colegiales": (-34.5754, -58.4485),
+    "belgrano": (-34.5627, -58.4582),
+    "nunez": (-34.5446, -58.4628),
+    "núñez": (-34.5446, -58.4628),
+    "almagro": (-34.6095, -58.4215),
+    "caballito": (-34.6186, -58.4422),
+    "boedo": (-34.6298, -58.4168),
+    "abasto": (-34.6038, -58.4115),
+    "balvanera": (-34.6097, -58.4015),
+    "san nicolas": (-34.6037, -58.3816),
+    "san nicolás": (-34.6037, -58.3816),
+    "microcentro": (-34.6035, -58.3765),
+    "monserrat": (-34.6118, -58.3822),
+    "retiro": (-34.5922, -58.3768),
+    "puerto madero": (-34.6115, -58.3625),
+    "la boca": (-34.6345, -58.3632),
+    "barracas": (-34.6458, -58.3752),
+    "flores": (-34.6285, -58.4625),
+    "floresta": (-34.6282, -58.4845),
+    "villa urquiza": (-34.5735, -58.4875),
+    "saavedra": (-34.5542, -58.4885),
+    "coglhan": (-34.5605, -58.4745),
+    "coghlan": (-34.5605, -58.4745),
+    "villa devoto": (-34.6005, -58.5125),
+    "villa del parque": (-34.6048, -58.4915),
+    "paternal": (-34.5975, -58.4685),
+    "la paternal": (-34.5975, -58.4685),
+    "parque chacabuco": (-34.6355, -58.4425),
+    "parque patricios": (-34.6378, -58.4015),
+    "constitucion": (-34.6278, -58.3815),
+    "constitución": (-34.6278, -58.3815),
+    "san cristobal": (-34.6235, -58.3985),
+    "san cristóbal": (-34.6235, -58.3985),
+    "liniers": (-34.6442, -58.5215),
+    "mataderos": (-34.6585, -58.5025),
+    "costanera": (-34.5612, -58.4045),
+}
+
+# Mapeo de códigos de sala usados en slugs de limones.ar
+LIMONES_SLUGS: dict[str, str] = {
+    "MOVISTAR": "Movistar Arena",
+    "OBRAS": "Estadio Obras Sanitarias",
+    "NICETO": "Niceto Club",
+    "VORTERIX": "Teatro Vorterix",
+    "GROOVE": "Groove",
+    "LUNA": "Estadio Luna Park",
+    "GRANREX": "Teatro Gran Rex",
+    "OPERA": "Teatro Ópera",
+    "FLORES": "El Teatro Flores",
+    "UNICLUB": "Uniclub",
+    "KONEX": "Ciudad Cultural Konex",
+    "VELEZ": "Estadio Vélez Sarsfield",
+    "RIVER": "Estadio Monumental",
+    "FERRO": "Estadio Ferro",
+    "COLON": "Teatro Colón",
+    "CCK": "Palacio Libertad",
+    "USINA": "Usina del Arte",
+    "MUSEUM": "Museum Live",
+    "MANDARINE": "Mandarine Park",
+    "TANGENTE": "La Tangente",
+    "MAKENA": "Makena Cantina Club",
+    "LUCILLE": "Club Lucille",
+    "BEBOP": "Bebop Club",
+    "STRUMMER": "Strummer Bar",
+    "TRASTIENDA": "La Trastienda",
+    "ND": "ND Teatro",
+    "COLISEO": "Teatro Coliseo",
+    "PICADERO": "Teatro Picadero",
+    "METROPOLITAN": "Teatro Metropolitan",
+    "ARTMEDIA": "C Complejo Art Media",
+    "DESEO": "Deseo",
+    "MATIENZO": "Club Cultural Matienzo",
 }
 
 
@@ -77,22 +272,54 @@ def fetch_soup(url: str, timeout: int = 20) -> BeautifulSoup:
     return BeautifulSoup(texto, "html.parser")
 
 
+def limpiar_lugar(texto: str) -> str:
+    """Limpia nombres de salas/lugares y descarta basura como '.', '-', 'CABA' suelto."""
+    if not texto:
+        return ""
+    s = re.sub(r"\s+", " ", texto).strip(" ·|-•,.;:")
+    s = re.sub(r",?\s*(?:CABA|Capital Federal|Ciudad Autónoma de Buenos Aires|Buenos Aires|Argentina)$", "", s, flags=re.I).strip(" ·|-•,.;:")
+    # Si solo contiene signos de puntuación o tiene menos de 2 letras/números, descartar
+    if len(re.sub(r"[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]", "", s)) < 2:
+        return ""
+    return s[:95]
+
+
 def normalizar_categoria(raw_cat: str = "", titulo: str = "", fuente: str = "") -> str:
     """Unifica categorías heterogéneas en etiquetas claras para el filtro."""
     texto = f"{raw_cat} {titulo} {fuente}".lower()
 
-    if "bombo" in fuente or any(k in texto for k in ("rave", "electrónica", "electronica", "techno", "house", "dj ", "fiesta", "club")):
+    if "bombo" in fuente or any(k in texto for k in (
+        "rave", "electrónica", "electronica", "techno", "house", "dj ", "fiesta", "club", "garage", "cachengue", "bresh"
+    )):
         return "Fiestas y Electrónica"
-    if any(k in texto for k in ("recital", "concierto", "música", "musica", "banda", "show en vivo", "jazz", "rock", "folklore", "tango", "sinfónica", "orquesta")) or fuente in ("pogo.ar", "limones.ar"):
+    if any(k in texto for k in (
+        "recital", "concierto", "música", "musica", "banda", "show en vivo", "jazz",
+        "rock", "folklore", "tango", "sinfónica", "orquesta", "acústico", "acustico"
+    )) or fuente in ("pogo.ar", "limones.ar"):
         return "Música y Recitales"
-    if any(k in texto for k in ("teatro", "obra", "danza", "escénic", "escenic", "comedia", "stand up", "dramaturgia", "ballet", "musical")) or fuente in ("complejoteatral.gob.ar", "alternativateatral.com"):
+    if any(k in texto for k in (
+        "teatro", "obra", "danza", "escénic", "escenic", "comedia", "stand up",
+        "dramaturgia", "ballet", "musical", "unipersonal", "impro"
+    )) or fuente in ("complejoteatral.gob.ar", "alternativateatral.com"):
         return "Teatro y Artes Escénicas"
-    if any(k in texto for k in ("cine", "película", "pelicula", "proyección", "proyeccion", "audiovisual", "documental", "festival de cine")):
+    if any(k in texto for k in (
+        "cine", "película", "pelicula", "proyección", "proyeccion", "audiovisual",
+        "documental", "festival de cine", "cortometraje", "ciclo de cine"
+    )):
         return "Cine y Audiovisual"
-    if any(k in texto for k in ("muestra", "exposición", "exposicion", "museo", "galería", "galeria", "arte", "fotografía", "fotografia", "pintura", "escultura")):
+    if any(k in texto for k in (
+        "muestra", "exposición", "exposicion", "museo", "galería", "galeria",
+        "arte", "fotografía", "fotografia", "pintura", "escultura", "instalación", "instalacion"
+    )):
         return "Arte y Exposiciones"
-    if any(k in texto for k in ("feria", "gastronom", "degustación", "degustacion", "mercado", "comida", "café", "vino")):
+    if any(k in texto for k in (
+        "feria", "gastronom", "degustación", "degustacion", "mercado", "comida", "café", "vino", "cerveza"
+    )):
         return "Ferias y Gastronomía"
+    if any(k in texto for k in (
+        "taller", "charla", "conferencia", "literatura", "libro", "lectura", "poesía", "poesia", "visita guiada", "recorrido"
+    )):
+        return "Charlas, Talleres y Literatura"
     return "Cultura y Paseos"
 
 
@@ -109,246 +336,344 @@ class Evento:
     precio: str = ""
     gratis: bool = False
     url: str = ""
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    ubicacion_aprox: bool = False
 
     def clave_dedupe(self) -> str:
         base = unicodedata.normalize("NFKD", self.titulo.lower())
         base = "".join(c for c in base if not unicodedata.combining(c))
         base = re.sub(r"[^a-z0-9]+", "", base)
-        return base[:40]
+        return base[:42]
 
 
 def _extraer_horario(texto: str) -> str:
-    """Extrae el primer horario válido tipo 20:30 o 19:00 hs."""
-    m = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\s*(?:hs?|hrs?)?\b", texto, re.I)
+    """Extrae horarios como '20:30', '20.30 h', '23:00 hs' o '20 h'."""
+    if not texto:
+        return ""
+    m = re.search(r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\s*(?:hs?|hrs?)?\b", texto, re.I)
     if m:
         return f"{int(m.group(1)):02d}:{m.group(2)}"
+    m_hora_sola = re.search(r"\b([01]?\d|2[0-3])\s*(?:hs|hrs|h)\b", texto, re.I)
+    if m_hora_sola:
+        return f"{int(m_hora_sola.group(1)):02d}:00"
     return ""
 
 
+def _extraer_precio(texto: str) -> tuple[str, bool]:
+    """Detecta si es gratis o extrae el precio en pesos ($ 8.000, Desde $15.000)."""
+    if not texto:
+        return "", False
+    low = texto.lower()
+    if any(w in low for w in ("gratis", "entrada libre", "libre y gratuita", "sin costo", "gratuito", "gratuita")):
+        return "", True
+    m = re.search(r"((?:desde\s*)?\$\s*[\d.,]+)", texto, re.I)
+    if m:
+        precio = re.sub(r"\s+", " ", m.group(1)).strip()
+        return precio, False
+    return "", False
+
+
 def _primer_dia_de_texto_fecha(texto: str, hoy: datetime) -> Optional[datetime]:
+    """
+    Parsea fechas y rangos en español:
+      - 'HOY', 'MAÑANA'
+      - 'Del 28 de noviembre al 5 de diciembre' (si hoy está dentro del rango, devuelve hoy)
+      - 'Viernes 4, sábado 5 y domingo 6 de diciembre'
+      - '4 y 5 de diciembre'
+      - '8 de mayo'
+      - 'Jueves a domingos' / 'Todos los viernes'
+    """
+    if not texto:
+        return None
     texto_low = texto.lower()
+    hoy_base = hoy.replace(hour=0, minute=0, second=0, microsecond=0)
+
     if "hoy" in texto_low:
-        return hoy
+        return hoy_base
     if "mañana" in texto_low:
-        return hoy + timedelta(days=1)
+        return hoy_base + timedelta(days=1)
 
-    m = re.search(r"(\d{1,2})\s+de\s+([a-záéíóúñ]+)", texto_low)
-    if not m:
-        return None
-    dia = int(m.group(1))
-    mes_nombre = m.group(2)
-    mes = MESES.get(mes_nombre)
-    if not mes:
-        return None
+    # 1) Rango entre dos meses distintos: "del 28 de noviembre al 6 de diciembre"
+    m_rango2 = re.search(
+        r"(\d{1,2})\s+de\s+([a-záéíóúñ]+)\s+(?:al|hasta(?:\s+el)?)\s+(\d{1,2})\s+de\s+([a-záéíóúñ]+)",
+        texto_low,
+    )
+    if m_rango2:
+        d1, mes1_s, d2, mes2_s = int(m_rango2.group(1)), m_rango2.group(2), int(m_rango2.group(3)), m_rango2.group(4)
+        mes1, mes2 = MESES.get(mes1_s), MESES.get(mes2_s)
+        if mes1 and mes2:
+            try:
+                f1 = datetime(hoy.year, mes1, d1)
+                anio2 = hoy.year + 1 if mes2 < mes1 else hoy.year
+                f2 = datetime(anio2, mes2, d2)
+                if f1 <= hoy_base <= f2:
+                    return hoy_base
+                return f1
+            except ValueError:
+                pass
 
+    # 2) Rango o lista dentro de un mismo mes: "4, 5 y 6 de diciembre" / "del 2 al 8 de diciembre"
+    m_lista_mes = re.search(
+        r"((?:\d{1,2}\s*(?:,|y|al|a)\s*)*\d{1,2})\s+de\s+([a-záéíóúñ]+)",
+        texto_low,
+    )
+    if m_lista_mes:
+        dias_nums = [int(x) for x in re.findall(r"\d{1,2}", m_lista_mes.group(1))]
+        mes = MESES.get(m_lista_mes.group(2))
+        if mes and dias_nums:
+            fechas_validas = []
+            for d in dias_nums:
+                try:
+                    f = datetime(hoy.year, mes, d)
+                    if f < hoy_base - timedelta(days=60):
+                        f = f.replace(year=hoy.year + 1)
+                    fechas_validas.append(f)
+                except ValueError:
+                    continue
+            if fechas_validas:
+                # Si es rango "del X al Y" y hoy está en el medio
+                if "al" in m_lista_mes.group(1) and len(fechas_validas) >= 2:
+                    if fechas_validas[0] <= hoy_base <= fechas_validas[-1]:
+                        return hoy_base
+                proximas = [f for f in fechas_validas if f >= hoy_base]
+                return proximas[0] if proximas else fechas_validas[0]
+
+    # 3) Días de la semana recurrentes ej. "Jueves a domingos", "Viernes y sábados", "Todos los miércoles"
+    dias_encontrados = []
+    for nombre_dia, num_dia in DIAS_NOMBRE_A_NUM.items():
+        if re.search(rf"\b{nombre_dia}\b", texto_low):
+            dias_encontrados.append(num_dia)
+
+    m_rango_dias = re.search(
+        r"\b(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados?|domingos?)\s+a\s+(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados?|domingos?)\b",
+        texto_low,
+    )
+    if m_rango_dias:
+        d_ini = DIAS_NOMBRE_A_NUM.get(m_rango_dias.group(1).rstrip("s"))
+        d_fin = DIAS_NOMBRE_A_NUM.get(m_rango_dias.group(2).rstrip("s"))
+        if d_ini is not None and d_fin is not None:
+            curr = d_ini
+            dias_encontrados = [curr]
+            while curr != d_fin:
+                curr = (curr + 1) % 7
+                dias_encontrados.append(curr)
+
+    if dias_encontrados:
+        for offset in range(7):
+            cand = hoy_base + timedelta(days=offset)
+            if cand.weekday() in dias_encontrados:
+                return cand
+
+    return None
+
+
+def _enriquecer_detalle_pogo(ev: Evento) -> Evento:
+    """
+    Visita la página individual de pogo.ar para extraer con precisión quirúrgica:
+    título real, lugar exacto (ej. 'Under Club'), hora exacta (ej. '23:00') y precio/Gratis.
+    """
     try:
-        fecha = datetime(hoy.year, mes, dia)
-    except ValueError:
-        return None
+        soup = fetch_soup(ev.url, timeout=12)
+        # 1. Título real desde h1 o meta og:title
+        h1 = soup.find("h1")
+        if h1:
+            t_h1 = re.sub(r"\s+", " ", h1.get_text(" ", strip=True)).strip()
+            if len(t_h1) > 2:
+                ev.titulo = t_h1[:130]
 
-    if fecha < hoy - timedelta(days=60):
-        fecha = fecha.replace(year=hoy.year + 1)
-    return fecha
+        # 2. Extraer bloques estructurados de la ficha
+        textos = [re.sub(r"\s+", " ", s).strip() for s in soup.stripped_strings if s.strip()]
+        full_txt = " | ".join(textos)
 
+        # Buscar horario: en pogo.ar suele aparecer "23:00" seguido de "Hora"
+        for i, tok in enumerate(textos):
+            if tok.lower() == "hora" and i > 0:
+                hr = _extraer_horario(textos[i - 1])
+                if hr:
+                    ev.horario = hr
+                    break
+        if not ev.horario:
+            ev.horario = _extraer_horario(full_txt)
 
-def fetch_quepasaen() -> list[Evento]:
-    url = "https://quepasaen.com/buenos-aires/"
-    soup = fetch_soup(url)
-    eventos = []
-    hoy = ahora_ba()
+        # Buscar precio/gratis: en pogo.ar aparece "Gratis" o "$ 8.000" seguido de "entrada"
+        for i, tok in enumerate(textos):
+            if tok.lower() in ("entrada", "entradas") and i > 0:
+                p_str, es_gratis = _extraer_precio(textos[i - 1])
+                if es_gratis:
+                    ev.gratis = True
+                    ev.precio = ""
+                    break
+                if p_str:
+                    ev.precio = p_str
+                    break
+        if not ev.gratis and not ev.precio:
+            p_str, es_gratis = _extraer_precio(full_txt)
+            ev.gratis = es_gratis
+            if p_str:
+                ev.precio = p_str
 
-    for link in soup.select("a[href*='utm_campaign=agenda']"):
-        texto = link.get_text(" ", strip=True)
-        href = link.get("href", "") or url
-        if not texto:
-            continue
+        # Buscar lugar: suele aparecer como "Under Club, CABA"
+        for tok in textos:
+            if ", caba" in tok.lower() or ", capital federal" in tok.lower():
+                lug = limpiar_lugar(tok)
+                if lug and lug.lower() != ev.titulo.lower():
+                    ev.lugar = lug
+                    break
 
-        m_fecha = re.search(r"(HOY|MAÑANA|FINDE)\s*·\s*(\d{1,2}:\d{2})", texto, re.I)
-        horario = _extraer_horario(m_fecha.group(2)) if m_fecha else _extraer_horario(texto)
-        fecha = _primer_dia_de_texto_fecha(texto, hoy)
-
-        partes = [p.strip() for p in texto.split("·") if p.strip()]
-        lugar_barrio = partes[-1] if len(partes) > 1 else ""
-        titulo_limpio = re.split(r"\b(?:HOY|MAÑANA|FINDE)\b", texto, maxsplit=1, flags=re.I)[0].strip()
-
-        eventos.append(Evento(
-            titulo=titulo_limpio[:130] or texto[:130],
-            fuente="quepasaen.com",
-            categoria=normalizar_categoria("", titulo_limpio, "quepasaen.com"),
-            fecha_texto=m_fecha.group(0) if m_fecha else "",
-            fecha=fecha,
-            horario=horario,
-            lugar=lugar_barrio,
-            gratis="gratis" in texto.lower(),
-            url=href,
-        ))
-    return eventos
-
-
-def fetch_gcba(paginas: int = 3) -> list[Evento]:
-    base = "https://buenosaires.gob.ar/eventos-etiquetas/80"
-    eventos = []
-    hoy = ahora_ba()
-
-    for pagina in range(paginas):
-        url = base if pagina == 0 else f"{base}?page={pagina}"
-        try:
-            soup = fetch_soup(url)
-        except Exception:
-            break
-
-        for enlace in soup.select("h3 a[href*='/descubrir/']"):
-            titulo = enlace.get_text(strip=True)
-            href = enlace.get("href", "")
-            bloque = enlace.find_parent()
-            for _ in range(3):
-                if bloque and bloque.parent:
-                    bloque = bloque.parent
-
-            texto_bloque = bloque.get_text(" | ", strip=True) if bloque else ""
-            fecha = _primer_dia_de_texto_fecha(texto_bloque, hoy)
-            horario = _extraer_horario(texto_bloque)
-
-            eventos.append(Evento(
-                titulo=titulo,
-                fuente="buenosaires.gob.ar",
-                categoria=normalizar_categoria(texto_bloque, titulo, "buenosaires.gob.ar"),
-                fecha_texto=texto_bloque[:80],
-                fecha=fecha,
-                horario=horario,
-                gratis="gratis" in texto_bloque.lower() or "libre" in texto_bloque.lower(),
-                url=href if href.startswith("http") else f"https://buenosaires.gob.ar{href}",
-            ))
-    return eventos
+        # Categoría por tags visibles (Fiesta, Recital, Teatro, etc.)
+        for tok in textos[:15]:
+            low = tok.lower()
+            if low in ("fiesta", "electrónica", "electronica", "techno", "house", "garage"):
+                ev.categoria = "Fiestas y Electrónica"
+                break
+            if low in ("recital", "concierto", "música", "musica", "show"):
+                ev.categoria = "Música y Recitales"
+                break
+            if low in ("teatro", "obra", "danza", "stand up"):
+                ev.categoria = "Teatro y Artes Escénicas"
+                break
+    except Exception:
+        pass
+    return ev
 
 
 def fetch_pogo_finde() -> list[Evento]:
     """
-    Parsea pogo.ar separando limpiamente título, lugar, horario y precio,
-    evitando que los textos auxiliares contaminen el título.
+    Scrapea pogo.ar/ciudad/caba/este-finde/ y pogo.ar/ciudad/caba/,
+    filtrando monogramas de 2 letras (como 'BA') y enriqueciendo cada evento
+    con su ficha individual en paralelo.
     """
-    url = "https://pogo.ar/ciudad/caba/este-finde/"
-    soup = fetch_soup(url)
-    eventos = []
+    urls = [
+        "https://pogo.ar/ciudad/caba/este-finde/",
+        "https://pogo.ar/ciudad/caba/",
+    ]
+    eventos_raw: dict[str, Evento] = {}
 
-    for link in soup.select("a[href*='/evento/']"):
-        href = link.get("href", "")
-        full_url = href if href.startswith("http") else f"https://pogo.ar{href}"
-
-        m_fecha = re.search(r"(\d{4})-(\d{2})-(\d{2})/?$", href)
-        fecha = (
-            datetime(int(m_fecha.group(1)), int(m_fecha.group(2)), int(m_fecha.group(3)))
-            if m_fecha else None
-        )
-
-        # Inspeccionamos cada fragmento de texto hijo del enlace por separado
-        fragmentos = [s.strip() for s in link.stripped_strings if s.strip()]
-        if not fragmentos:
+    for url in urls:
+        try:
+            soup = fetch_soup(url)
+        except Exception:
             continue
 
-        horario = ""
-        precio = ""
-        gratis = False
-        textos_utiles = []
-
-        for frag in fragmentos:
-            frag_norm = re.sub(r"\s+", " ", frag).strip()
-            frag_low = frag_norm.lower()
-
-            # Descartar separadores y etiquetas redundantes
-            if frag_norm in ("·", "|", "-", "•"):
-                continue
-            if frag_low in ("caba", "capital federal", "buenos aires"):
-                continue
-            # Fecha corta ej: "4 dic" o "12 ene"
-            if re.match(r"^\d{1,2}\s+[a-záéíóú]{3,4}\.?$", frag_low):
-                continue
-            # Cuenta regresiva ej: "En 4 días", "Hoy", "Mañana"
-            if re.match(r"^(?:en\s+\d+\s+d[ií]as?|hoy|mañana)$", frag_low):
-                continue
-            # Horario ej: "23:59 hs"
-            m_hr = re.match(r"^(\d{1,2}:\d{2})\s*(?:hs?|hrs?)?$", frag_low)
-            if m_hr:
-                horario = _extraer_horario(m_hr.group(1))
-                continue
-            # Precio ej: "Desde $ 8.000" o "Gratis"
-            if "gratis" in frag_low or "entrada libre" in frag_low:
-                gratis = True
-                continue
-            if re.match(r"^(?:desde\s*)?\$\s*[\d.,]+", frag_low):
-                precio = frag_norm
+        for link in soup.select("a[href*='/evento/']"):
+            href = link.get("href", "")
+            full_url = href if href.startswith("http") else f"https://pogo.ar{href}"
+            if full_url in eventos_raw:
                 continue
 
-            textos_utiles.append(frag_norm)
+            m_fecha = re.search(r"(\d{4})-(\d{2})-(\d{2})/?$", href)
+            fecha = (
+                datetime(int(m_fecha.group(1)), int(m_fecha.group(2)), int(m_fecha.group(3)))
+                if m_fecha else None
+            )
 
-        # Fallback por si toda la tarjeta vino en un único nodo de texto plano
-        if len(textos_utiles) == 1:
-            unico = textos_utiles[0]
-            if not horario:
-                horario = _extraer_horario(unico)
-            m_p = re.search(r"(Desde\s*\$\s*[\d.,]+)", unico, re.I)
-            if m_p and not precio:
-                precio = m_p.group(1)
-            limpio = re.sub(r"^\d{1,2}\s+[a-záéíóú]{3,4}\b", "", unico, flags=re.I)
-            limpio = re.sub(r"\bEn\s+\d+\s+d[ií]as?\b", "", limpio, flags=re.I)
-            limpio = re.sub(r"\b\d{1,2}:\d{2}\s*(?:hs?|hrs?)?\b", "", limpio, flags=re.I)
-            limpio = re.sub(r"·?\s*Desde\s*\$\s*[\d.,]+", "", limpio, flags=re.I)
-            limpio = re.sub(r"·?\s*CABA\b", "", limpio, flags=re.I)
-            limpio = re.sub(r"\s*·\s*", " · ", limpio).strip(" ·-")
-            titulo = limpio
-            lugar = ""
-        elif len(textos_utiles) >= 2:
-            titulo = textos_utiles[0]
-            lugar = textos_utiles[1]
-        else:
-            continue
+            fragmentos = [s.strip() for s in link.stripped_strings if s.strip()]
+            if not fragmentos:
+                continue
 
-        if not titulo:
-            continue
+            horario = ""
+            precio = ""
+            gratis = False
+            textos_utiles = []
 
-        eventos.append(Evento(
-            titulo=titulo[:130],
-            fuente="pogo.ar",
-            categoria=normalizar_categoria("", titulo, "pogo.ar"),
-            fecha=fecha,
-            horario=horario,
-            lugar=lugar[:90],
-            precio=precio,
-            gratis=gratis,
-            url=full_url,
-        ))
-    return eventos
+            for frag in fragmentos:
+                frag_norm = re.sub(r"\s+", " ", frag).strip()
+                frag_low = frag_norm.lower()
+
+                # Ignorar separadores, monogramas de avatar de 1-2 letras (ej. "BA") y etiquetas
+                if frag_norm in ("·", "|", "-", "•", "."):
+                    continue
+                if re.match(r"^[A-Z0-9]{1,2}$", frag_norm):
+                    continue
+                if frag_low in ("caba", "capital federal", "buenos aires", "fiesta", "recital", "teatro"):
+                    continue
+                if re.match(r"^\d{1,2}\s+[a-záéíóú]{3,4}\.?$", frag_low):
+                    continue
+                if re.match(r"^(?:en\s+\d+\s+d[ií]as?|hoy|mañana)$", frag_low):
+                    continue
+
+                m_hr = re.match(r"^(\d{1,2}:\d{2})\s*(?:hs?|hrs?)?$", frag_low)
+                if m_hr:
+                    horario = _extraer_horario(m_hr.group(1))
+                    continue
+
+                p_str, es_g = _extraer_precio(frag_norm)
+                if es_g:
+                    gratis = True
+                    continue
+                if p_str:
+                    precio = p_str
+                    continue
+
+                textos_utiles.append(frag_norm)
+
+            titulo = textos_utiles[0] if textos_utiles else ""
+            lugar = limpiar_lugar(textos_utiles[1]) if len(textos_utiles) >= 2 else ""
+
+            if not titulo or len(titulo) <= 2:
+                continue
+
+            eventos_raw[full_url] = Evento(
+                titulo=titulo[:130],
+                fuente="pogo.ar",
+                categoria=normalizar_categoria("", titulo, "pogo.ar"),
+                fecha=fecha,
+                horario=horario,
+                lugar=lugar,
+                precio=precio,
+                gratis=gratis,
+                url=full_url,
+            )
+
+    lista = list(eventos_raw.values())
+    # Enriquecer en paralelo las fichas de pogo.ar (hasta 45 eventos)
+    if lista:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futuros = [pool.submit(_enriquecer_detalle_pogo, ev) for ev in lista[:45]]
+            for _ in as_completed(futuros):
+                pass
+    return lista
 
 
 def fetch_limones() -> list[Evento]:
+    """Agenda independiente de recitales con extracción limpia de sala desde el slug o tarjeta."""
     url = "https://limones.ar/"
     soup = fetch_soup(url)
     eventos = []
 
     for link in soup.select("a[href*='/recital/']"):
-        titulo = link.get_text(strip=True)
+        titulo = re.sub(r"\s+", " ", link.get_text(" ", strip=True)).strip()
         href = link.get("href", "")
-        if not titulo:
+        if not titulo or len(titulo) < 2:
             continue
 
         full_url = href if href.startswith("http") else f"https://limones.ar{href}"
-        m_fecha = re.search(r"-(\d{4})-(\d{2})-(\d{2})(?:-[A-Za-z0-9]+)?$", href)
+        m_fecha = re.search(r"-(\d{4})-(\d{2})-(\d{2})(?:-([A-Za-z0-9_-]+))?/?$", href)
         fecha = (
             datetime(int(m_fecha.group(1)), int(m_fecha.group(2)), int(m_fecha.group(3)))
             if m_fecha else None
         )
 
-        contenedor = link.find_parent(["li", "article", "div"]) or link.parent
+        # Intentar sacar sala del código al final del slug (ej: -MOVISTAR, -OBRAS, -NICETO)
+        lugar = ""
+        if m_fecha and m_fecha.group(4):
+            cod_sala = m_fecha.group(4).upper().replace("-", "")
+            lugar = LIMONES_SLUGS.get(cod_sala, "")
+
+        contenedor = link.find_parent(["li", "article", "tr", "div"]) or link.parent
         texto_ctx = contenedor.get_text(" | ", strip=True) if contenedor else ""
         horario = _extraer_horario(texto_ctx)
+        precio, gratis = _extraer_precio(texto_ctx)
 
-        # Intentar extraer sala si aparece separada en el contenedor
-        lugar = ""
-        if contenedor:
+        if not lugar and contenedor:
             partes = [p.strip() for p in texto_ctx.split("|") if p.strip() and p.strip() != titulo]
             for p in partes:
-                if not re.match(r"^\d{1,2}[/-]\d{1,2}", p) and not re.match(r"^\d{1,2}:\d{2}", p) and len(p) < 60:
-                    lugar = p
+                if re.match(r"^(?:lun|mar|mi[eé]|jue|vie|s[aá]b|dom|\d)", p, re.I):
+                    continue
+                cand = limpiar_lugar(p)
+                if cand and cand.lower() != titulo.lower():
+                    lugar = cand
                     break
 
         eventos.append(Evento(
@@ -357,50 +682,176 @@ def fetch_limones() -> list[Evento]:
             fecha=fecha,
             horario=horario,
             lugar=lugar,
+            precio=precio,
+            gratis=gratis,
             categoria="Música y Recitales",
             url=full_url,
         ))
     return eventos
 
 
-def fetch_turismo_semana() -> list[Evento]:
-    url = "https://turismo.buenosaires.gob.ar/es/node/72732"
+def fetch_quepasaen() -> list[Evento]:
+    """Scrapea quepasaen.com/buenos-aires usando selectores amplios."""
+    url = "https://quepasaen.com/buenos-aires/"
     soup = fetch_soup(url)
-    hoy = ahora_ba()
     eventos = []
+    hoy = ahora_ba()
+    vistos_href = set()
 
-    for bloque in soup.select("div, article"):
-        texto = bloque.get_text(" | ", strip=True)
-        if "¿Cuándo?" not in texto or "¿Dónde?" not in texto:
+    for link in soup.select("a[href]"):
+        href = link.get("href", "")
+        if not href or href in vistos_href:
             continue
-        m_cuando = re.search(r"¿Cuándo\?\s*([^|]+)", texto)
-        m_donde = re.search(r"¿Dónde\?\s*([^|]+)", texto)
-        titulo_tag = bloque.find(["h2", "h3", "strong"])
-        if not titulo_tag:
+        if not any(seg in href for seg in ("/evento/", "/eventos/", "utm_campaign=agenda", "/buenos-aires/")):
+            continue
+        if href.rstrip("/") == url.rstrip("/"):
             continue
 
-        titulo = titulo_tag.get_text(strip=True)[:130]
-        cuando_txt = m_cuando.group(1).strip() if m_cuando else ""
-        link_tag = bloque.find("a", href=True)
-        href = link_tag["href"] if link_tag else url
-        if href and not href.startswith("http"):
-            href = f"https://turismo.buenosaires.gob.ar{href}"
+        texto = link.get_text(" ", strip=True)
+        if not texto or len(texto) < 6:
+            continue
+
+        vistos_href.add(href)
+        full_url = href if href.startswith("http") else f"https://quepasaen.com{href}"
+
+        m_fecha = re.search(r"(HOY|MAÑANA|FINDE)\s*·\s*(\d{1,2}:\d{2})", texto, re.I)
+        horario = _extraer_horario(m_fecha.group(2)) if m_fecha else _extraer_horario(texto)
+        fecha = _primer_dia_de_texto_fecha(texto, hoy)
+        precio, gratis = _extraer_precio(texto)
+
+        partes = [p.strip() for p in texto.split("·") if p.strip()]
+        lugar_barrio = limpiar_lugar(partes[-1]) if len(partes) > 1 else ""
+        titulo_limpio = re.split(r"\b(?:HOY|MAÑANA|FINDE)\b", texto, maxsplit=1, flags=re.I)[0].strip()
 
         eventos.append(Evento(
-            titulo=titulo,
-            fuente="turismo.buenosaires.gob.ar",
-            categoria=normalizar_categoria(texto[:120], titulo, "turismo.buenosaires.gob.ar"),
-            fecha_texto=cuando_txt,
-            fecha=_primer_dia_de_texto_fecha(cuando_txt, hoy) if cuando_txt else None,
-            horario=_extraer_horario(cuando_txt),
-            lugar=m_donde.group(1).strip() if m_donde else "",
-            gratis="GRATIS" in texto.upper(),
-            url=href or url,
+            titulo=titulo_limpio[:130] or texto[:130],
+            fuente="quepasaen.com",
+            categoria=normalizar_categoria(texto, titulo_limpio, "quepasaen.com"),
+            fecha_texto=m_fecha.group(0) if m_fecha else "",
+            fecha=fecha,
+            horario=horario,
+            lugar=lugar_barrio,
+            precio=precio,
+            gratis=gratis,
+            url=full_url,
         ))
     return eventos
 
 
+def fetch_gcba(paginas: int = 3) -> list[Evento]:
+    """Scrapea agenda oficial del GCBA con soporte para rangos de fecha."""
+    urls_base = [
+        "https://buenosaires.gob.ar/eventos-etiquetas/80",
+        "https://buenosaires.gob.ar/cultura/agenda",
+    ]
+    eventos = []
+    hoy = ahora_ba()
+
+    for base in urls_base:
+        for pagina in range(paginas):
+            url = base if pagina == 0 else f"{base}?page={pagina}"
+            try:
+                soup = fetch_soup(url)
+            except Exception:
+                break
+
+            enlaces = soup.select("h3 a[href], .card a[href], .views-row a[href], a[href*='/descubrir/'], a[href*='/eventos/']")
+            for enlace in enlaces:
+                titulo = re.sub(r"\s+", " ", enlace.get_text(" ", strip=True)).strip()
+                href = enlace.get("href", "")
+                if not titulo or len(titulo) < 4 or not href:
+                    continue
+                if any(skip in href for skip in ("/eventos-etiquetas/", "javascript:", "#")):
+                    continue
+
+                bloque = enlace.find_parent(["article", "div", "li"]) or enlace.parent
+                for _ in range(2):
+                    if bloque and bloque.parent and len(bloque.get_text(strip=True)) < 40:
+                        bloque = bloque.parent
+
+                texto_bloque = bloque.get_text(" | ", strip=True) if bloque else titulo
+                fecha = _primer_dia_de_texto_fecha(texto_bloque, hoy)
+                horario = _extraer_horario(texto_bloque)
+                precio, gratis = _extraer_precio(texto_bloque)
+
+                lugar = ""
+                for seg in texto_bloque.split("|"):
+                    seg_s = seg.strip()
+                    if seg_s != titulo and any(k in seg_s.lower() for k in ("centro cultural", "teatro", "museo", "usina", "planetario", "parque", "anfiteatro", "av.", "calle")):
+                        lugar = limpiar_lugar(seg_s)
+                        break
+
+                eventos.append(Evento(
+                    titulo=titulo[:130],
+                    fuente="buenosaires.gob.ar",
+                    categoria=normalizar_categoria(texto_bloque, titulo, "buenosaires.gob.ar"),
+                    fecha_texto=texto_bloque[:80],
+                    fecha=fecha,
+                    horario=horario,
+                    lugar=lugar,
+                    precio=precio,
+                    gratis=gratis,
+                    url=href if href.startswith("http") else f"https://buenosaires.gob.ar{href}",
+                ))
+    return eventos
+
+
+def fetch_turismo_semana() -> list[Evento]:
+    """Scrapea agenda semanal y findexxl del Ente de Turismo GCBA."""
+    urls = [
+        "https://turismo.buenosaires.gob.ar/es/node/72732",
+        "https://turismo.buenosaires.gob.ar/es/findexxl/BuenosAiresCultural",
+    ]
+    hoy = ahora_ba()
+    eventos = []
+
+    for url in urls:
+        try:
+            soup = fetch_soup(url)
+        except Exception:
+            continue
+
+        for bloque in soup.select("div, article, section"):
+            texto = bloque.get_text(" | ", strip=True)
+            if "Cuándo?" not in texto and "¿Cuándo?" not in texto:
+                continue
+            titulo_tag = bloque.find(["h2", "h3", "h4", "strong"])
+            if not titulo_tag:
+                continue
+
+            titulo = re.sub(r"\s+", " ", titulo_tag.get_text(" ", strip=True)).strip()[:130]
+            if len(titulo) < 4:
+                continue
+
+            m_cuando = re.search(r"¿?Cuándo\?\s*([^|]+)", texto)
+            m_donde = re.search(r"¿?Dónde\?\s*([^|]+)", texto)
+            cuando_txt = m_cuando.group(1).strip() if m_cuando else ""
+            donde_txt = limpiar_lugar(m_donde.group(1)) if m_donde else ""
+
+            link_tag = bloque.find("a", href=True)
+            href = link_tag["href"] if link_tag else url
+            if href and not href.startswith("http"):
+                href = f"https://turismo.buenosaires.gob.ar{href}"
+
+            precio, gratis = _extraer_precio(texto)
+
+            eventos.append(Evento(
+                titulo=titulo,
+                fuente="turismo.buenosaires.gob.ar",
+                categoria=normalizar_categoria(texto[:150], titulo, "turismo.buenosaires.gob.ar"),
+                fecha_texto=cuando_txt,
+                fecha=_primer_dia_de_texto_fecha(cuando_txt, hoy) if cuando_txt else None,
+                horario=_extraer_horario(cuando_txt) or _extraer_horario(texto),
+                lugar=donde_txt,
+                precio=precio,
+                gratis=gratis,
+                url=href or url,
+            ))
+    return eventos
+
+
 def fetch_bombo() -> list[Evento]:
+    """Bombo: fiestas electrónicas en CABA."""
     url = "https://wearebombo.com/eventos/ar"
     soup = fetch_soup(url)
     hoy = ahora_ba()
@@ -424,39 +875,60 @@ def fetch_bombo() -> list[Evento]:
                 fecha = None
 
         horario = _extraer_horario(texto)
-        titulo_limpio = re.sub(r"\b[A-ZÁÉÍÓÚ]{3}\s+\d{1,2}\b", "", texto).strip()
+        precio, gratis = _extraer_precio(texto)
+
+        # Intentar separar título y club si vienen en fragmentos distintos
+        frags = [s.strip() for s in link.stripped_strings if s.strip()]
+        frags_limpios = [
+            f for f in frags
+            if not re.match(r"^[A-ZÁÉÍÓÚ]{3}\s+\d{1,2}$", f, re.I)
+            and "caba" not in f.lower()
+            and not _extraer_horario(f)
+        ]
+        titulo_limpio = frags_limpios[0] if frags_limpios else re.sub(r"\b[A-ZÁÉÍÓÚ]{3}\s+\d{1,2}\b", "", texto).strip()
+        lugar = limpiar_lugar(frags_limpios[1]) if len(frags_limpios) >= 2 else "CABA"
 
         eventos.append(Evento(
-            titulo=titulo_limpio[:130] or texto[:130],
+            titulo=titulo_limpio[:130],
             fuente="wearebombo.com",
             categoria="Fiestas y Electrónica",
             fecha=fecha,
             horario=horario,
-            lugar="CABA",
+            lugar=lugar or "CABA",
+            precio=precio,
+            gratis=gratis,
             url=href if href.startswith("http") else f"https://wearebombo.com{href}",
         ))
     return eventos
 
 
 def fetch_complejo_teatral() -> list[Evento]:
+    """Agenda oficial del Complejo Teatral de Buenos Aires."""
     url = "https://complejoteatral.gob.ar/agenda/"
     soup = fetch_soup(url)
     hoy = ahora_ba()
     eventos = []
 
-    for h2 in soup.select("h2"):
-        titulo = h2.get_text(strip=True)
-        if not titulo or titulo.lower() in ("agenda ctba",):
+    for h2 in soup.select("h2, h3"):
+        titulo = re.sub(r"\s+", " ", h2.get_text(" ", strip=True)).strip()
+        if not titulo or len(titulo) < 3 or titulo.lower() in ("agenda ctba", "agenda", "menú"):
             continue
 
-        anterior = h2.find_previous(string=True)
-        texto_sala = anterior.strip() if anterior else ""
+        contenedor = h2.find_parent(["article", "div", "li"]) or h2.parent
+        texto_bloque = contenedor.get_text(" | ", strip=True) if contenedor else ""
 
-        bloque_siguiente = h2.find_next(["p", "div"])
-        texto_horario = bloque_siguiente.get_text(" ", strip=True) if bloque_siguiente else ""
+        fecha = _primer_dia_de_texto_fecha(texto_bloque, hoy)
+        horario = _extraer_horario(texto_bloque)
+        precio, gratis = _extraer_precio(texto_bloque)
 
-        link_info = h2.find_next("a", string=re.compile(r"\+ info|Más información", re.I))
-        href = link_info.get("href", "") if link_info else ""
+        sala = ""
+        for cand_sala in ("Teatro San Martín", "Teatro Regio", "Teatro Alvear", "Teatro de la Ribera", "Cine Teatro El Plata", "Sala Martín Coronado", "Sala Casacuberta", "Sala Cunill Cabanellas"):
+            if cand_sala.lower() in texto_bloque.lower():
+                sala = cand_sala
+                break
+
+        link_info = h2.find("a", href=True) or (contenedor.find("a", href=True) if contenedor else None)
+        href = link_info["href"] if link_info else url
         if href and not href.startswith("http"):
             href = f"https://complejoteatral.gob.ar{href}"
 
@@ -464,18 +936,99 @@ def fetch_complejo_teatral() -> list[Evento]:
             titulo=titulo[:130],
             fuente="complejoteatral.gob.ar",
             categoria="Teatro y Artes Escénicas",
-            fecha_texto=texto_horario[:100],
-            fecha=_primer_dia_de_texto_fecha(texto_horario, hoy),
-            horario=_extraer_horario(texto_horario),
-            lugar=texto_sala[:80],
+            fecha_texto=texto_bloque[:100],
+            fecha=fecha,
+            horario=horario,
+            lugar=sala or "Complejo Teatral de Buenos Aires",
+            precio=precio,
+            gratis=gratis,
             url=href or url,
         ))
     return eventos
 
 
+def fetch_recoleta() -> list[Evento]:
+    """Agenda del Centro Cultural Recoleta (exposiciones, música, cine, talleres)."""
+    url = "https://centroculturalrecoleta.org/agenda"
+    soup = fetch_soup(url)
+    hoy = ahora_ba()
+    eventos = []
+
+    for link in soup.select("a[href*='/agenda/'], article a[href]"):
+        href = link.get("href", "")
+        if not href or href.rstrip("/") == url.rstrip("/"):
+            continue
+        contenedor = link.find_parent(["article", "div", "li"]) or link
+        texto = contenedor.get_text(" | ", strip=True)
+        h_tag = contenedor.find(["h2", "h3", "h4"])
+        titulo = (h_tag.get_text(" ", strip=True) if h_tag else link.get_text(" ", strip=True)).strip()
+        if not titulo or len(titulo) < 4:
+            continue
+
+        fecha = _primer_dia_de_texto_fecha(texto, hoy)
+        horario = _extraer_horario(texto)
+        precio, gratis = _extraer_precio(texto)
+        if not precio:
+            gratis = True  # La gran mayoría de actividades en CC Recoleta son gratuitas
+
+        eventos.append(Evento(
+            titulo=titulo[:130],
+            fuente="centroculturalrecoleta.org",
+            categoria=normalizar_categoria(texto[:120], titulo, "centroculturalrecoleta.org"),
+            fecha=fecha,
+            horario=horario,
+            lugar="Centro Cultural Recoleta",
+            precio=precio,
+            gratis=gratis,
+            url=href if href.startswith("http") else f"https://centroculturalrecoleta.org{href}",
+        ))
+    return eventos
+
+
+def fetch_palacio_libertad() -> list[Evento]:
+    """Agenda del Palacio Libertad / ex CCK."""
+    url = "https://palaciolibertad.gob.ar/agenda/"
+    soup = fetch_soup(url)
+    hoy = ahora_ba()
+    eventos = []
+
+    for art in soup.select("article, .evento, .card, a[href*='/agenda/']"):
+        link = art if art.name == "a" else art.find("a", href=True)
+        if not link:
+            continue
+        href = link.get("href", "")
+        if not href or href.rstrip("/") == url.rstrip("/"):
+            continue
+        texto = art.get_text(" | ", strip=True)
+        h_tag = art.find(["h2", "h3", "h4"])
+        titulo = (h_tag.get_text(" ", strip=True) if h_tag else link.get_text(" ", strip=True)).strip()
+        if not titulo or len(titulo) < 4:
+            continue
+
+        fecha = _primer_dia_de_texto_fecha(texto, hoy)
+        horario = _extraer_horario(texto)
+        precio, gratis = _extraer_precio(texto)
+        if not precio:
+            gratis = True
+
+        eventos.append(Evento(
+            titulo=titulo[:130],
+            fuente="palaciolibertad.gob.ar",
+            categoria=normalizar_categoria(texto[:120], titulo, "palaciolibertad.gob.ar"),
+            fecha=fecha,
+            horario=horario,
+            lugar="Palacio Libertad (ex CCK)",
+            precio=precio,
+            gratis=gratis,
+            url=href if href.startswith("http") else f"https://palaciolibertad.gob.ar{href}",
+        ))
+    return eventos
+
+
 def fetch_alternativa_teatral(terminos: list[str] | None = None) -> list[Evento]:
+    """Alternativa Teatral — corrige el selector sin barra inicial ('obra12345-...')."""
     if terminos is None:
-        terminos = ["teatro", "obra", "danza", "muestra"]
+        terminos = ["teatro", "comedia", "danza", "musical"]
 
     eventos = []
     for termino in terminos:
@@ -485,61 +1038,135 @@ def fetch_alternativa_teatral(terminos: list[str] | None = None) -> list[Evento]
         except Exception:
             continue
 
-        for link in soup.select("a[href*='/obra']"):
-            titulo = link.get_text(strip=True)
+        for link in soup.select("a[href*='obra']"):
             href = link.get("href", "")
-            if not titulo or "obra" not in href:
+            if not re.search(r"(?:^|/)obra\d+", href):
                 continue
-            bloque = link.find_parent("li") or link.find_parent()
-            texto_bloque = bloque.get_text(" | ", strip=True) if bloque else ""
-            m_sala = re.search(r"En cartelera en ([^|]+)", texto_bloque)
+            titulo = re.sub(r"\s+", " ", link.get_text(" ", strip=True)).strip()
+            if not titulo or len(titulo) < 3:
+                continue
 
+            bloque = link.find_parent("li") or link.find_parent("div") or link.parent
+            texto_bloque = bloque.get_text(" | ", strip=True) if bloque else ""
+            m_sala = re.search(r"En cartelera en ([^|]+)", texto_bloque, re.I)
+            sala = limpiar_lugar(m_sala.group(1)) if m_sala else ""
+            horario = _extraer_horario(texto_bloque)
+
+            full_url = href if href.startswith("http") else f"https://www.alternativateatral.com/{href.lstrip('/')}"
             eventos.append(Evento(
                 titulo=titulo[:130],
                 fuente="alternativateatral.com",
                 categoria="Teatro y Artes Escénicas",
-                lugar=m_sala.group(1).strip() if m_sala else "",
+                lugar=sala,
+                horario=horario,
                 fecha=None,
-                url=href if href.startswith("http") else f"https://www.alternativateatral.com{href}",
+                url=full_url,
             ))
     return eventos
 
 
-def fetch_turismo_findexxl() -> list[Evento]:
-    url = "https://turismo.buenosaires.gob.ar/es/findexxl/BuenosAiresCultural"
-    soup = fetch_soup(url)
-    hoy = ahora_ba()
-    eventos = []
+# ---------------------------------------------------------------------------
+# Geocodificación de eventos en CABA para el mapa interactivo
+# ---------------------------------------------------------------------------
 
-    for bloque in soup.select("div, article"):
-        texto = bloque.get_text(" | ", strip=True)
-        if "¿Cuándo?" not in texto and "Cuándo?" not in texto:
+def _jitter_coords(lat: float, lng: float, seed_str: str, radio: float = 0.0022) -> tuple[float, float]:
+    """Aplica un desplazamiento determinístico mínimo para evitar superposición exacta de pines."""
+    h = hashlib.md5(seed_str.encode("utf-8")).hexdigest()
+    dx = ((int(h[:4], 16) / 65535.0) - 0.5) * 2 * radio
+    dy = ((int(h[4:8], 16) / 65535.0) - 0.5) * 2 * radio
+    return round(lat + dx, 6), round(lng + dy, 6)
+
+
+def geocodificar_eventos(eventos: list[Evento], cache_path: str = "geocode_cache.json") -> None:
+    """Asigna lat/lng en CABA usando diccionario de salas, barrios y Nominatim con caché."""
+    cache: dict[str, list[float]] = {}
+    if os.path.exists(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                cache = json.load(f)
+        except Exception:
+            cache = {}
+
+    consultas_nominatim = 0
+    cache_modificado = False
+
+    for ev in eventos:
+        blob = f"{ev.lugar} {ev.titulo}".lower()
+
+        # 1. Buscar en diccionario de espacios culturales de CABA
+        encontrado = False
+        for clave, (lat, lng, nombre_std) in LUGARES_CABA.items():
+            if clave in blob:
+                ev.lat, ev.lng = _jitter_coords(lat, lng, ev.titulo, radio=0.0004)
+                if not ev.lugar:
+                    ev.lugar = nombre_std
+                ev.ubicacion_aprox = False
+                encontrado = True
+                break
+        if encontrado:
             continue
-        titulo_tag = bloque.find(["h2", "h3", "strong"])
-        if not titulo_tag:
+
+        # 2. Buscar en diccionario de los 48 barrios de CABA
+        for barrio, (lat, lng) in BARRIOS_CABA.items():
+            if re.search(rf"\b{re.escape(barrio)}\b", blob):
+                ev.lat, ev.lng = _jitter_coords(lat, lng, ev.titulo, radio=0.0035)
+                ev.ubicacion_aprox = True
+                encontrado = True
+                break
+        if encontrado:
             continue
-        m_cuando = re.search(r"Cuándo\?\s*([^|]+)", texto)
-        m_donde = re.search(r"Dónde\?\s*([^|]+)", texto)
-        cuando_txt = m_cuando.group(1).strip() if m_cuando else ""
 
-        link_tag = bloque.find("a", href=True)
-        href = link_tag["href"] if link_tag else url
-        if href and not href.startswith("http"):
-            href = f"https://turismo.buenosaires.gob.ar{href}"
+        # 3. Buscar en caché o Nominatim (OpenStreetMap) si hay nombre de sala concreto
+        lugar_limpio = limpiar_lugar(ev.lugar)
+        if lugar_limpio:
+            clave_cache = lugar_limpio.lower()
+            if clave_cache in cache:
+                coords = cache[clave_cache]
+                if coords:
+                    ev.lat, ev.lng = _jitter_coords(coords[0], coords[1], ev.titulo, radio=0.0004)
+                    ev.ubicacion_aprox = False
+                    continue
+            elif consultas_nominatim < 12:
+                consultas_nominatim += 1
+                try:
+                    q = f"{lugar_limpio}, Ciudad Autónoma de Buenos Aires, Argentina"
+                    r = requests.get(
+                        "https://nominatim.openstreetmap.org/search",
+                        params={
+                            "q": q,
+                            "format": "json",
+                            "limit": 1,
+                            "viewbox": "-58.5315,-34.7052,-58.3351,-34.5265",
+                            "bounded": 1,
+                        },
+                        headers={"User-Agent": "AgendaCulturalBA/2.0"},
+                        timeout=6,
+                    )
+                    data = r.json()
+                    if data:
+                        lat_n, lng_n = float(data[0]["lat"]), float(data[0]["lon"])
+                        cache[clave_cache] = [lat_n, lng_n]
+                        ev.lat, ev.lng = _jitter_coords(lat_n, lng_n, ev.titulo, radio=0.0004)
+                        ev.ubicacion_aprox = False
+                        cache_modificado = True
+                        time.sleep(1.0)
+                        continue
+                    else:
+                        cache[clave_cache] = []
+                        cache_modificado = True
+                except Exception:
+                    pass
 
-        titulo = titulo_tag.get_text(strip=True)[:130]
-        eventos.append(Evento(
-            titulo=titulo,
-            fuente="turismo.buenosaires.gob.ar",
-            categoria=normalizar_categoria(texto[:120], titulo, "turismo.buenosaires.gob.ar"),
-            fecha_texto=cuando_txt,
-            fecha=_primer_dia_de_texto_fecha(cuando_txt, hoy) if cuando_txt else None,
-            horario=_extraer_horario(cuando_txt),
-            lugar=m_donde.group(1).strip() if m_donde else "",
-            gratis="GRATIS" in texto.upper(),
-            url=href or url,
-        ))
-    return eventos
+        # 4. Respaldo: zona céntrica/cultural de CABA con dispersión suave
+        ev.lat, ev.lng = _jitter_coords(-34.6037, -58.3816, ev.titulo, radio=0.018)
+        ev.ubicacion_aprox = True
+
+    if cache_modificado:
+        try:
+            with open(cache_path, "w", encoding="utf-8") as f:
+                json.dump(cache, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
 
 
 def dedupe(eventos: list[Evento]) -> list[Evento]:
@@ -551,12 +1178,13 @@ def dedupe(eventos: list[Evento]) -> list[Evento]:
         if clave not in vistos:
             vistos[clave] = e
         else:
-            # Si el duplicado tiene horario o lugar y el guardado no, enriquecemos
             existente = vistos[clave]
             if not existente.horario and e.horario:
                 existente.horario = e.horario
             if not existente.lugar and e.lugar:
                 existente.lugar = e.lugar
+            if not existente.precio and e.precio:
+                existente.precio = e.precio
             if e.gratis:
                 existente.gratis = True
     return list(vistos.values())
@@ -581,19 +1209,21 @@ def _badge_categoria_clase(cat: str) -> str:
         "Arte y Exposiciones": "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
         "Cine y Audiovisual": "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
         "Ferias y Gastronomía": "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30",
+        "Charlas, Talleres y Literatura": "bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30",
     }
     return estilos.get(cat, "bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30")
 
 
-def _render_tarjeta_evento(e: Evento, dia_iso: str) -> str:
+def _render_tarjeta_evento(e: Evento, dia_iso: str, idx: int) -> str:
     titulo_esc = html.escape(e.titulo, quote=True)
-    lugar_esc = html.escape(e.lugar, quote=True)
+    lugar_limpio = limpiar_lugar(e.lugar)
+    lugar_esc = html.escape(lugar_limpio, quote=True)
     fuente_esc = html.escape(e.fuente, quote=True)
     cat_esc = html.escape(e.categoria or "Cultura y Paseos", quote=True)
     precio_esc = html.escape(e.precio, quote=True)
     url_esc = html.escape(e.url or "#", quote=True)
     search_blob = html.escape(
-        f"{e.titulo} {e.lugar} {e.fuente} {e.categoria}".lower(),
+        f"{e.titulo} {lugar_limpio} {e.fuente} {e.categoria}".lower(),
         quote=True,
     )
 
@@ -611,8 +1241,8 @@ def _render_tarjeta_evento(e: Evento, dia_iso: str) -> str:
     )
 
     precio_html = (
-        f'<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium '
-        f'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{precio_esc}</span>'
+        f'<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold '
+        f'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">{precio_esc}</span>'
         if e.precio and not e.gratis else ""
     )
 
@@ -622,29 +1252,30 @@ def _render_tarjeta_evento(e: Evento, dia_iso: str) -> str:
         f'<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>'
         f'<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg>'
         f'{lugar_esc}</span>'
-        if e.lugar else ""
+        if lugar_limpio else ""
     )
 
     cat_clase = _badge_categoria_clase(e.categoria)
 
     return f"""
-    <a href="{url_esc}" target="_blank" rel="noopener noreferrer"
-       class="evento-card group block rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm hover:shadow-md hover:border-sky-400/60 dark:hover:border-sky-500/50 transition-all duration-150 active:scale-[0.99]"
+    <article class="evento-card group relative rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm hover:shadow-md hover:border-sky-400/60 dark:hover:border-sky-500/50 transition-all duration-150"
+       data-idx="{idx}"
        data-dia="{dia_iso}"
        data-fuente="{fuente_esc}"
        data-categoria="{cat_esc}"
        data-gratis="{'1' if e.gratis else '0'}"
        data-search="{search_blob}">
       <div class="flex items-start gap-3.5">
-        <div class="flex flex-col items-center justify-center min-w-[74px] px-2.5 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/60 dark:border-slate-700/60 text-center shrink-0">
+        <div class="flex flex-col items-center justify-center min-w-[76px] px-2.5 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/60 dark:border-slate-700/60 text-center shrink-0">
           <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{dia_label}</span>
           {horario_html}
         </div>
         <div class="flex-1 min-w-0">
           <div class="flex items-start justify-between gap-2">
-            <h3 class="text-base font-semibold text-slate-900 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors leading-snug">
+            <a href="{url_esc}" target="_blank" rel="noopener noreferrer"
+               class="text-base font-semibold text-slate-900 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors leading-snug after:absolute after:inset-0">
               {titulo_esc}
-            </h3>
+            </a>
             <svg class="w-4 h-4 shrink-0 text-slate-400 group-hover:text-sky-500 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform mt-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
             </svg>
@@ -654,17 +1285,23 @@ def _render_tarjeta_evento(e: Evento, dia_iso: str) -> str:
             {gratis_html}
             {precio_html}
           </div>
-          <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border {cat_clase}">
-              {cat_esc}
-            </span>
-            <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-              {fuente_esc}
-            </span>
+          <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border {cat_clase}">
+                {cat_esc}
+              </span>
+              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                {fuente_esc}
+              </span>
+            </div>
+            <button type="button" onclick="verEnMapa({idx}); event.stopPropagation();"
+              class="relative z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 transition">
+              <span>Mapa</span>
+            </button>
           </div>
         </div>
       </div>
-    </a>"""
+    </article>"""
 
 
 def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento] | None = None) -> str:
@@ -673,8 +1310,16 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
         eventos,
         key=lambda e: (e.fecha or hoy, e.horario or "99:99", e.titulo.lower()),
     )
+    tope_obras = obras_sin_fecha[:40] if obras_sin_fecha else []
+    todos_eventos = list(eventos_ordenados) + tope_obras
 
-    # Agrupar por día calendario
+    # Geocodificar todos los eventos a mostrar
+    geocodificar_eventos(todos_eventos)
+
+    # Asignar índice único a cada evento para vincular tarjeta <-> pin del mapa
+    idx_map = {id(ev): i for i, ev in enumerate(todos_eventos)}
+
+    # Agrupar eventos con fecha por día calendario
     grupos_por_dia: dict[str, dict] = {}
     for e in eventos_ordenados:
         if not e.fecha:
@@ -690,7 +1335,7 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
             }
         grupos_por_dia[dia_iso]["eventos"].append(e)
 
-    # Efemérides destacada de hoy (hasta 2 líneas)
+    # Efemérides argentinas destacadas de hoy
     efemerides_hoy = efemeride_del_dia(hoy, cantidad=2)
     efemeride_hoy_html = ""
     if efemerides_hoy:
@@ -702,18 +1347,13 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
         <div class="mt-4 rounded-2xl bg-gradient-to-r from-sky-500/10 via-indigo-500/10 to-violet-500/10 border border-sky-500/20 p-4">
           <div class="flex items-center justify-between gap-2 mb-1.5">
             <span class="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
-              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
-              </svg>
-              Efemérides · {formato_dia_es(hoy)}
+              Efemérides Argentinas · {formato_dia_es(hoy)}
             </span>
-            <span class="text-[11px] text-slate-500 dark:text-slate-400">Fuente: Wikipedia</span>
+            <span class="text-[11px] text-slate-500 dark:text-slate-400">Wikipedia / Archivo AR</span>
           </div>
           <ul class="space-y-1">{items_ef}</ul>
         </div>"""
 
-    # Opciones dinámicas para filtros
-    todos_eventos = list(eventos_ordenados) + (obras_sin_fecha[:40] if obras_sin_fecha else [])
     fuentes_unicas = sorted({e.fuente for e in todos_eventos if e.fuente})
     categorias_unicas = sorted({e.categoria or "Cultura y Paseos" for e in todos_eventos})
 
@@ -725,27 +1365,26 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
             f'<button type="button" data-dia-btn="{dia_iso}" class="dia-pill px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-sky-400 transition">'
             f'{info["label"]} <span class="opacity-65">({len(info["eventos"])})</span></button>'
         )
-    if obras_sin_fecha:
+    if tope_obras:
         pills_dias.append(
             f'<button type="button" data-dia-btn="sin-fecha" class="dia-pill px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-sky-400 transition">'
-            f'En cartel <span class="opacity-65">({min(len(obras_sin_fecha), 40)})</span></button>'
+            f'En cartel <span class="opacity-65">({len(tope_obras)})</span></button>'
         )
 
-    opts_fuentes = ['<option value="ALL">Todas las webs</option>'] + [
+    opts_fuentes = ['<option value="ALL">Todas las webs (' + str(len(fuentes_unicas)) + ')</option>'] + [
         f'<option value="{html.escape(f, quote=True)}">{html.escape(f)}</option>'
         for f in fuentes_unicas
     ]
-    opts_categorias = ['<option value="ALL">Todos los tipos</option>'] + [
+    opts_categorias = ['<option value="ALL">Todos los tipos (' + str(len(categorias_unicas)) + ')</option>'] + [
         f'<option value="{html.escape(c, quote=True)}">{html.escape(c)}</option>'
         for c in categorias_unicas
     ]
 
-    # Secciones por día
     secciones_dias = []
     for dia_iso, info in grupos_por_dia.items():
-        tarjetas_html = "\n".join(_render_tarjeta_evento(e, dia_iso) for e in info["eventos"])
+        tarjetas_html = "\n".join(_render_tarjeta_evento(e, dia_iso, idx_map[id(e)]) for e in info["eventos"])
         ef_dia_html = (
-            f'<p class="mt-1 text-xs text-slate-500 dark:text-slate-400 italic">📜 {html.escape(info["efemeride"])} <span class="not-italic opacity-75">(Wikipedia)</span></p>'
+            f'<p class="mt-1 text-xs text-slate-500 dark:text-slate-400 italic">{html.escape(info["efemeride"])}</p>'
             if info["efemeride"] else ""
         )
         secciones_dias.append(f"""
@@ -762,11 +1401,9 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
           </div>
         </section>""")
 
-    # Sección teatro en cartelera sin fecha exacta
     seccion_sin_fecha = ""
-    if obras_sin_fecha:
-        tope_obras = obras_sin_fecha[:40]
-        tarjetas_obras = "\n".join(_render_tarjeta_evento(o, "sin-fecha") for o in tope_obras)
+    if tope_obras:
+        tarjetas_obras = "\n".join(_render_tarjeta_evento(o, "sin-fecha", idx_map[id(o)]) for o in tope_obras)
         seccion_sin_fecha = f"""
         <section class="dia-grupo mt-10 mb-8" data-dia="sin-fecha">
           <div class="mb-3 pb-2 border-b border-slate-200 dark:border-slate-800">
@@ -780,6 +1417,29 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
             {tarjetas_obras}
           </div>
         </section>"""
+
+    # Serializar datos de mapa para JavaScript (escapando </ para seguridad dentro de <script>)
+    eventos_mapa_json = []
+    for i, e in enumerate(todos_eventos):
+        dia_iso = e.fecha.strftime("%Y-%m-%d") if e.fecha else "sin-fecha"
+        dia_lbl = formato_dia_es(e.fecha) if e.fecha else "En cartel"
+        eventos_mapa_json.append({
+            "idx": i,
+            "titulo": e.titulo,
+            "dia": dia_iso,
+            "diaLabel": dia_lbl,
+            "horario": f"{e.horario} hs" if e.horario else "Consultar hr",
+            "lugar": limpiar_lugar(e.lugar) or "CABA",
+            "fuente": e.fuente,
+            "categoria": e.categoria or "Cultura y Paseos",
+            "gratis": e.gratis,
+            "precio": e.precio,
+            "url": e.url or "#",
+            "lat": e.lat,
+            "lng": e.lng,
+            "aprox": e.ubicacion_aprox,
+        })
+    mapa_json_str = json.dumps(eventos_mapa_json, ensure_ascii=False).replace("</", "<\/")
 
     total_inicial = len(todos_eventos)
 
@@ -808,16 +1468,20 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <style>
   .no-scrollbar::-webkit-scrollbar {{ display: none; }}
   .no-scrollbar {{ -ms-overflow-style: none; scrollbar-width: none; }}
+  .leaflet-popup-content-wrapper {{ border-radius: 14px; padding: 2px; }}
+  .leaflet-popup-content {{ margin: 10px 12px; font-family: 'Inter', system-ui, sans-serif; }}
 </style>
 </head>
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased min-h-screen">
 
   <!-- Header Sticky -->
   <header class="sticky top-0 z-30 backdrop-blur-md bg-slate-50/85 dark:bg-slate-950/85 border-b border-slate-200/80 dark:border-slate-800/80">
-    <div class="max-w-3xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+    <div class="max-w-4xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
       <div>
         <div class="flex items-center gap-2">
           <h1 class="text-lg sm:text-xl font-extrabold tracking-tight bg-gradient-to-r from-sky-600 to-indigo-600 dark:from-sky-400 dark:to-indigo-400 bg-clip-text text-transparent">
@@ -844,7 +1508,7 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
     </div>
   </header>
 
-  <main class="max-w-3xl mx-auto px-4 pb-16">
+  <main class="max-w-4xl mx-auto px-4 pb-16">
     {efemeride_hoy_html}
 
     <!-- Panel de Filtros -->
@@ -854,7 +1518,7 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
         <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
         </svg>
-        <input id="filtro-texto" type="search" placeholder="Buscar artista, obra, lugar o palabra clave..."
+        <input id="filtro-texto" type="search" placeholder="Buscar artista, obra, sala, barrio o palabra clave..."
           class="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:border-sky-500 transition">
       </div>
 
@@ -881,13 +1545,36 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
         </button>
       </div>
 
-      <!-- Barra de estado de resultados -->
-      <div class="flex items-center justify-between pt-1 text-xs text-slate-500 dark:text-slate-400">
-        <span id="contador-global">Mostrando {total_inicial} de {total_inicial} eventos</span>
-        <button id="limpiar-filtros" type="button" class="hidden font-semibold text-sky-600 dark:text-sky-400 hover:underline">
-          Limpiar filtros
-        </button>
+      <!-- Barra de estado + selector de vista Mapa / Lista -->
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-500 dark:text-slate-400">
+        <div class="flex items-center gap-3">
+          <span id="contador-global">Mostrando {total_inicial} de {total_inicial} eventos</span>
+          <button id="limpiar-filtros" type="button" class="hidden font-semibold text-sky-600 dark:text-sky-400 hover:underline">
+            Limpiar filtros
+          </button>
+        </div>
+
+        <div class="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200/70 dark:border-slate-700/70">
+          <button type="button" data-vista="ambos" class="vista-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-sm">
+            Mapa + Lista
+          </button>
+          <button type="button" data-vista="mapa" class="vista-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+            Solo Mapa
+          </button>
+          <button type="button" data-vista="lista" class="vista-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+            Solo Lista
+          </button>
+        </div>
       </div>
+    </section>
+
+    <!-- Mapa Interactivo Sincronizado con Filtros -->
+    <section id="seccion-mapa" class="mt-5 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+      <div class="px-4 py-2.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-xs">
+        <span class="font-semibold text-slate-700 dark:text-slate-200">Mapa interactivo CABA (eventos filtrados)</span>
+        <span id="contador-mapa" class="text-slate-500 dark:text-slate-400">{total_inicial} ubicaciones</span>
+      </div>
+      <div id="mapa-caba" class="w-full h-[320px] sm:h-[380px] z-10"></div>
     </section>
 
     <!-- Listado de Eventos -->
@@ -907,15 +1594,11 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
   </main>
 
   <footer class="border-t border-slate-200 dark:border-slate-800/80 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-    Agenda Cultural Buenos Aires · Efemérides por Wikipedia (CC BY-SA)
+    Agenda Cultural Buenos Aires · Mapa por OpenStreetMap · Efemérides por Wikipedia (CC BY-SA)
   </footer>
 
 <script>
-  // Toggle Dark / Light Mode
-  document.getElementById('theme-toggle').addEventListener('click', () => {{
-    const isDark = document.documentElement.classList.toggle('dark');
-    localStorage.theme = isDark ? 'dark' : 'light';
-  }});
+  const EVENTOS_DATA = {mapa_json_str};
 
   const estado = {{
     dia: 'ALL',
@@ -923,21 +1606,155 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
     categoria: 'ALL',
     gratis: false,
     texto: '',
+    vista: 'ambos',
   }};
 
   const tarjetas = Array.from(document.querySelectorAll('.evento-card'));
   const grupos = Array.from(document.querySelectorAll('.dia-grupo'));
   const diaBtns = Array.from(document.querySelectorAll('.dia-pill'));
+  const vistaBtns = Array.from(document.querySelectorAll('.vista-btn'));
   const selFuente = document.getElementById('filtro-fuente');
   const selCategoria = document.getElementById('filtro-categoria');
   const btnGratis = document.getElementById('filtro-gratis');
   const inputTexto = document.getElementById('filtro-texto');
   const contadorGlobal = document.getElementById('contador-global');
+  const contadorMapa = document.getElementById('contador-mapa');
   const btnLimpiar = document.getElementById('limpiar-filtros');
   const boxSinResultados = document.getElementById('sin-resultados');
+  const seccionMapa = document.getElementById('seccion-mapa');
+  const contenedorEventos = document.getElementById('contenedor-eventos');
+
+  // Inicializar Mapa Leaflet
+  const map = L.map('mapa-caba', {{ scrollWheelZoom: false }}).setView([-34.6037, -58.3816], 12);
+  let tileLayer = null;
+
+  function actualizarTilesMapa() {{
+    const isDark = document.documentElement.classList.contains('dark');
+    const url = isDark
+      ? 'https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png'
+      : 'https://{{s}}.basemaps.cartocdn.com/rastertiles/voyager/{{z}}/{{x}}/{{y}}{{r}}.png';
+    if (tileLayer) map.removeLayer(tileLayer);
+    tileLayer = L.tileLayer(url, {{
+      attribution: '&copy; OpenStreetMap &copy; CARTO',
+      subdomains: 'abcd',
+      maxZoom: 19
+    }}).addTo(map);
+  }}
+  actualizarTilesMapa();
+
+  const markersLayer = L.layerGroup().addTo(map);
+  const markersByIdx = {{}};
+
+  function colorPorCategoria(cat) {{
+    if (cat.includes('Música')) return '#8b5cf6';
+    if (cat.includes('Fiestas')) return '#d946ef';
+    if (cat.includes('Teatro')) return '#f59e0b';
+    if (cat.includes('Arte')) return '#0ea5e9';
+    if (cat.includes('Cine')) return '#f43f5e';
+    if (cat.includes('Ferias')) return '#f97316';
+    return '#10b981';
+  }}
+
+  function escapeHtml(str) {{
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }}
+
+  // Crear marcadores para todos los eventos
+  EVENTOS_DATA.forEach(ev => {{
+    if (ev.lat == null || ev.lng == null) return;
+    const color = colorPorCategoria(ev.categoria);
+    const marker = L.circleMarker([ev.lat, ev.lng], {{
+      radius: 8,
+      fillColor: color,
+      color: '#ffffff',
+      weight: 2,
+      opacity: 1,
+      fillOpacity: 0.9
+    }});
+
+    const badgePrecio = ev.gratis
+      ? '<span style="background:#10b981;color:#fff;padding:1px 6px;border-radius:99px;font-size:10px;font-weight:700;">GRATIS</span>'
+      : (ev.precio ? `<span style="background:#f59e0b;color:#fff;padding:1px 6px;border-radius:99px;font-size:10px;font-weight:700;">${{escapeHtml(ev.precio)}}</span>` : '');
+
+    const notaAprox = ev.aprox ? '<div style="font-size:10px;color:#94a3b8;margin-top:2px;">* Ubicación aproximada en CABA</div>' : '';
+
+    marker.bindPopup(`
+      <div style="min-width:200px;max-width:260px;">
+        <div style="font-size:11px;font-weight:700;color:#0284c7;margin-bottom:2px;">
+          ${{escapeHtml(ev.diaLabel)}} · ${{escapeHtml(ev.horario)}}
+        </div>
+        <div style="font-size:13px;font-weight:700;color:#0f172a;line-height:1.3;margin-bottom:4px;">
+          ${{escapeHtml(ev.titulo)}}
+        </div>
+        <div style="font-size:11px;color:#475569;margin-bottom:6px;">
+          📍 ${{escapeHtml(ev.lugar)}} ${{badgePrecio}}
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span style="font-size:10px;color:#64748b;">${{escapeHtml(ev.fuente)}}</span>
+          <a href="${{escapeHtml(ev.url)}}" target="_blank" rel="noopener noreferrer"
+             style="background:#0284c7;color:#fff;text-decoration:none;padding:4px 10px;border-radius:8px;font-size:11px;font-weight:600;">
+            Ir a fuente ↗
+          </a>
+        </div>
+        ${{notaAprox}}
+      </div>
+    `);
+    markersByIdx[ev.idx] = marker;
+  }});
+
+  function verEnMapa(idx) {{
+    const marker = markersByIdx[idx];
+    if (!marker) return;
+    if (estado.vista === 'lista') {{
+      cambiarVista('ambos');
+    }}
+    seccionMapa.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+    setTimeout(() => {{
+      map.invalidateSize();
+      map.setView(marker.getLatLng(), 15, {{ animate: true }});
+      marker.openPopup();
+    }}, 250);
+  }}
+
+  function cambiarVista(nuevaVista) {{
+    estado.vista = nuevaVista;
+    vistaBtns.forEach(b => {{
+      const activa = b.dataset.vista === nuevaVista;
+      b.classList.toggle('bg-white', activa);
+      b.classList.toggle('dark:bg-slate-900', activa);
+      b.classList.toggle('text-sky-600', activa);
+      b.classList.toggle('dark:text-sky-400', activa);
+      b.classList.toggle('shadow-sm', activa);
+      b.classList.toggle('text-slate-600', !activa);
+      b.classList.toggle('dark:text-slate-400', !activa);
+    }});
+
+    seccionMapa.classList.toggle('hidden', nuevaVista === 'lista');
+    contenedorEventos.classList.toggle('hidden', nuevaVista === 'mapa');
+    const mapDiv = document.getElementById('mapa-caba');
+    mapDiv.style.height = nuevaVista === 'mapa' ? '520px' : '340px';
+    setTimeout(() => map.invalidateSize(), 100);
+  }}
+
+  vistaBtns.forEach(btn => {{
+    btn.addEventListener('click', () => cambiarVista(btn.dataset.vista));
+  }});
+
+  // Toggle Dark / Light Mode
+  document.getElementById('theme-toggle').addEventListener('click', () => {{
+    const isDark = document.documentElement.classList.toggle('dark');
+    localStorage.theme = isDark ? 'dark' : 'light';
+    actualizarTilesMapa();
+  }});
 
   function aplicarFiltros() {{
     let visiblesTotal = 0;
+    markersLayer.clearLayers();
+    const boundsPts = [];
 
     tarjetas.forEach(card => {{
       const matchDia = estado.dia === 'ALL' || card.dataset.dia === estado.dia;
@@ -948,7 +1765,16 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
 
       const visible = matchDia && matchFuente && matchCat && matchGratis && matchTexto;
       card.classList.toggle('hidden', !visible);
-      if (visible) visiblesTotal++;
+
+      if (visible) {{
+        visiblesTotal++;
+        const idx = Number(card.dataset.idx);
+        const mk = markersByIdx[idx];
+        if (mk) {{
+          markersLayer.addLayer(mk);
+          boundsPts.push(mk.getLatLng());
+        }}
+      }}
     }});
 
     grupos.forEach(grupo => {{
@@ -961,7 +1787,13 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
     }});
 
     contadorGlobal.textContent = `Mostrando ${{visiblesTotal}} de ${{tarjetas.length}} eventos`;
+    contadorMapa.textContent = `${{boundsPts.length}} ubicaciones`;
     boxSinResultados.classList.toggle('hidden', visiblesTotal > 0 || tarjetas.length === 0);
+
+    if (boundsPts.length > 0 && !seccionMapa.classList.contains('hidden')) {{
+      const bounds = L.latLngBounds(boundsPts);
+      map.fitBounds(bounds, {{ padding: [30, 30], maxZoom: 14 }});
+    }}
 
     const hayFiltrosActivos = (
       estado.dia !== 'ALL' ||
@@ -1041,6 +1873,9 @@ def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento]
   }}
 
   btnLimpiar.addEventListener('click', resetearFiltros);
+
+  // Render inicial de marcadores en el mapa
+  aplicarFiltros();
 </script>
 </body>
 </html>"""
@@ -1053,14 +1888,15 @@ def main():
     args = parser.parse_args()
 
     fuentes = [
-        ("quepasaen", fetch_quepasaen),
-        ("gcba", lambda: fetch_gcba(paginas=2)),
         ("pogo", fetch_pogo_finde),
         ("limones", fetch_limones),
-        ("turismo_semana", fetch_turismo_semana),
         ("bombo", fetch_bombo),
+        ("quepasaen", fetch_quepasaen),
+        ("gcba", lambda: fetch_gcba(paginas=2)),
+        ("turismo", fetch_turismo_semana),
         ("complejo_teatral", fetch_complejo_teatral),
-        ("turismo_findexxl", fetch_turismo_findexxl),
+        ("recoleta", fetch_recoleta),
+        ("palacio_libertad", fetch_palacio_libertad),
     ]
 
     eventos = []
@@ -1077,6 +1913,7 @@ def main():
 
     try:
         obras_sin_fecha = dedupe(fetch_alternativa_teatral())
+        print(f"[ok] alternativa_teatral: {len(obras_sin_fecha)} obras")
     except Exception as e:
         print(f"[aviso] alternativa_teatral falló, se omite esa fuente: {e}")
         obras_sin_fecha = []
