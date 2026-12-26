@@ -516,7 +516,7 @@ def _aplicar_ficha_pogo(ev: Evento, soup: BeautifulSoup) -> None:
     if not datos:
         return
 
-    ev.titulo = (datos.get("name") or ev.titulo)[:130]
+    ev.titulo = (_texto_de(soup, "h1") or datos.get("name") or ev.titulo)[:130]
     inicio = datos.get("startDate") or ""
     m = re.match(r"(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}:\d{2}))?", inicio)
     if m:
@@ -538,6 +538,8 @@ def _aplicar_ficha_pogo(ev: Evento, soup: BeautifulSoup) -> None:
             break
         if texto.lower() == "gratis":
             ev.gratis = True
+        elif not ev.precio and re.fullmatch(r"(?:desde\s*)?\$\s*[\d.,]+", texto.strip(), re.I):
+            ev.precio = texto.strip()
 
     ev.categoria = POGO_CATEGORIAS.get(datos["@type"]) or normalizar_categoria("", ev.titulo)
 

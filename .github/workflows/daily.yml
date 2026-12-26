@@ -1,8 +1,8 @@
-name: Agenda Cultural Semanal
+name: Agenda Cultural Diaria
 
 on:
   schedule:
-    - cron: '0 12 * * 1'   # lunes 9:00 Argentina (UTC-3)
+    - cron: '17 6 * * *'   # todos los días 3:17 Argentina (UTC-3); GitHub puede demorarla varias horas
   workflow_dispatch:
 
 env:

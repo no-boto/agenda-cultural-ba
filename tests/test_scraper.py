@@ -119,11 +119,11 @@ FICHA_POGO = """
  "geo":{"latitude":-34.588044,"longitude":-58.4396622}},
  "offers":{"@type":"Offer","priceCurrency":"ARS"%(precio)s}},
  {"@type":"BreadcrumbList"}]</script>
-<h1>Losa Navidark</h1>%(extra)s<h2>Más en</h2><span>Otro show</span><span>21:00</span>"""
+<h1>%(h1)s</h1>%(extra)s<h2>Más en</h2><span>Otro show</span><span>21:00</span>"""
 
 
-def ficha(tipo="DanceEvent", inicio="2026-12-25T23:55:00-03:00", precio=',"price":2500', extra=""):
-    return sopa(FICHA_POGO % dict(tipo=tipo, inicio=inicio, precio=precio, extra=extra))
+def ficha(tipo="DanceEvent", inicio="2026-12-25T23:55:00-03:00", precio=',"price":2500', extra="", h1="Losa Navidark"):
+    return sopa(FICHA_POGO % dict(tipo=tipo, inicio=inicio, precio=precio, extra=extra, h1=h1))
 
 
 def test_pogo_listado_toma_titulo_lugar_y_fecha():
@@ -166,6 +166,18 @@ def test_pogo_ficha_stand_up_es_teatro():
     ev = Evento("Losa", "pogo.ar")
     s._aplicar_ficha_pogo(ev, ficha(tipo="ComedyEvent"))
     assert ev.categoria == "Teatro y Artes Escénicas"
+
+
+def test_pogo_ficha_prefiere_el_titulo_visible():
+    ev = Evento("Losa", "pogo.ar")
+    s._aplicar_ficha_pogo(ev, ficha(h1="Losa Navidark: edición 2026"))
+    assert ev.titulo == "Losa Navidark: edición 2026"
+
+
+def test_pogo_ficha_toma_precio_visible_si_falta_en_json_ld():
+    ev = Evento("Losa", "pogo.ar")
+    s._aplicar_ficha_pogo(ev, ficha(precio="", extra="<b>$ 65.000</b><span>entrada</span>"))
+    assert ev.precio == "$ 65.000"
 
 
 # --- limones.ar ------------------------------------------------------------
