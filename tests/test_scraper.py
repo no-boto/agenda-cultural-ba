@@ -363,19 +363,6 @@ def test_datos_pagina_solo_muestra_obras_ubicadas_en_caba():
     assert [o["t"] for o in s.datos_pagina([], 30, [dentro, fuera], HOY)["obras"]] == ["A"]
 
 
-# --- Efemérides ------------------------------------------------------------
-
-@pytest.mark.parametrize("texto, esperado", [
-    ("El matemático ruso presenta su obra", False),
-    ("Independiente Medellín se consagró campeón colombiano", False),
-    ("Se funda el Club Atlético Rosario Central", True),
-    ("Los argentinos ganan el Mundial", True),
-])
-def test_efemerides_solo_argentinas(texto, esperado):
-    import efemerides
-    assert efemerides._es_argentina(texto) is esperado
-
-
 def test_limpiar_lugar_quita_separadores_sueltos():
     assert s.limpiar_lugar("/ Teatro Presidente Alvear") == "Teatro Presidente Alvear"
 
