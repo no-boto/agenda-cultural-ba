@@ -736,3 +736,48 @@ def test_ficha_limones_aporta_ticketera_y_direccion():
     s._aplicar_ficha_limones(ev, sopa('<script type="application/ld+json">{"@type":"MusicEvent","location":{"address":{"streetAddress":"Av. Corrientes 6271"}}}</script>'
                                       '<a class="ticket-link" href="https://www.passline.com/eventos/power-up">Entradas</a>'))
     assert (ev.entradas, ev.direccion) == ("https://www.passline.com/eventos/power-up", "Av. Corrientes 6271")
+
+
+# --- Salas con agenda propia: Teatro Colón, Konex y Museo Moderno ----------
+
+def test_calendario_del_colon():
+    ev, = s._parsear_colon(sopa("""<div class="calendar-item" id="day-15-1"><div class="day-hour">vie_20.30 hs</div>
+        <div class="category">Ballet</div><h1><i>El cascanueces</i></h1><div class="buttons">
+        <a class="button red" href="https://entradas/x">Comprar</a><a class="button grey" href="https://teatrocolon.org.ar/produccion/x/">+ info</a></div></div>"""), 2027)
+    assert (ev.titulo, ev.fecha, ev.horario, ev.lugar) == ("El cascanueces", datetime(2027, 1, 15), "20:30", "Teatro Colón")
+    assert (ev.entradas, ev.url) == ("https://entradas/x", "https://teatrocolon.org.ar/produccion/x/")
+
+
+@pytest.mark.parametrize("info, hora", [
+    ("<strong>Sábado 26 de diciembre</strong><br/>Puertas 18 hs | Show 19 hs", "19:00"),
+    ("<strong>Jueves 14 de enero</strong><br/>Puerta 20 hs | Show 20:30 hs", "20:30"),
+    ("<strong>Domingo 17 de enero</strong><br/>Puerta 19 hs | Proyección 20 hs", "20:00"),
+    ("<strong>8 y 21 de noviembre</strong><br/>16 y 18 hs", "16:00"),
+    ("<strong>Miércoles 20 de enero</strong><br/>Desde las 18 hs", "18:00"),
+    ("<strong>Todos los lunes</strong>", ""),
+])
+def test_shows_del_konex_usan_la_hora_del_show_y_no_la_de_puertas(info, hora):
+    ev, = s._parsear_konex(sopa(f"""<div class="show_top"><a href="https://entradas.cckonex.org/event/x"></a><div class="categoria">Música</div>
+        <div class="informacion"><p>{info}</p></div><div class="nombre">Artista</div><div class="ubicacion"><span>Patio</span></div></div>"""))
+    assert (ev.titulo, ev.horario, ev.lugar, ev.entradas) == ("Artista", hora, "Ciudad Cultural Konex", "https://entradas.cckonex.org/event/x")
+
+
+def test_konex_expande_las_fechas_de_la_tarjeta(monkeypatch):
+    monkeypatch.setattr(s, "ahora_ba", lambda: datetime(2026, 12, 26, 9))
+    evs = s._parsear_konex(sopa("""<div class="show_top"><a href="https://feverup.com/m/1"></a><div class="categoria">Ideas</div><div class="informacion">
+        <p><strong>8 y 21 de noviembre | 20 y 27 de diciembre | 31 de enero</strong><br/>16 y 18 hs</p></div><div class="nombre">Ballet</div></div>"""))
+    assert {(e.horario, e.categoria) for e in evs} == {("16:00", "Charlas, Talleres y Literatura")}
+    assert [e.fecha for e in s.filtrar_semana(s.expandir_fechas(evs, datetime(2026, 12, 26), 40), 40)] == [datetime(2026, 12, 27), datetime(2027, 1, 31)]
+
+
+def _moderno(modalidad):
+    return sopa(f"""<div class="jet-listing-grid__item"><div>Actividades</div><h2><a href="https://museomoderno.org/agenda/r/">Recorridos públicos</a></h2>
+        <div>Modalidad:</div><div>{modalidad}</div><div>Fechas:</div><div>Domingo 27 de
+ Diciembre</div><div>16:00  h</div><div>Miércoles 6 de Enero</div><div>17:30 h</div></div>""")
+
+
+def test_agenda_del_moderno_una_funcion_por_fecha_y_sin_virtuales():
+    evs = s._parsear_moderno(_moderno("Presencial"), datetime(2026, 12, 26))
+    assert [(e.titulo, e.fecha, e.horario) for e in evs] == [
+        ("Recorridos públicos", datetime(2026, 12, 27), "16:00"), ("Recorridos públicos", datetime(2027, 1, 6), "17:30")]
+    assert s._parsear_moderno(_moderno("Virtual"), datetime(2026, 12, 26)) == []

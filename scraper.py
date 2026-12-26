@@ -285,6 +285,7 @@ CATEGORIAS_PALABRAS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 CATEGORIA_POR_FUENTE = {
+    "teatrocolon.org.ar": "Música y Recitales",
     "wearebombo.com": "Fiestas y Electrónica",
     "pogo.ar": "Música y Recitales",
     "limones.ar": "Música y Recitales",
@@ -980,7 +981,8 @@ def _hora_ticketera(soup: BeautifulSoup, fecha: Optional[datetime]) -> str:
 
 
 # Pausa entre fichas de cada ticketera; Venti pide 10 segundos en su robots.txt
-TICKETERAS = {"wearebombo.com": 0.5, "www.allaccess.com.ar": 1, "www.passline.com": 1, "venti.live": 10}
+TICKETERAS = {"wearebombo.com": 0.5, "www.allaccess.com.ar": 1, "www.passline.com": 1, "venti.live": 10,
+              "entradas.cckonex.org": 1}
 
 
 def completar_desde_ticketeras(eventos: list[Evento]) -> None:
@@ -1014,6 +1016,97 @@ def completar_desde_ticketeras(eventos: list[Evento]) -> None:
         with ThreadPoolExecutor(len(por_sitio)) as hilos:   # un hilo por sitio
             for linea in hilos.map(leer, por_sitio):
                 print(linea)
+
+
+def _parsear_colon(soup: BeautifulSoup, anio: int) -> list[Evento]:
+    eventos = []
+    for item in soup.select(".calendar-item[id^='day-']"):
+        m = re.fullmatch(r"day-(\d+)-(\d+)", item["id"])
+        titulo = _texto_de(item, "h1")
+        if not m or not titulo:
+            continue
+        hora = re.search(r"(\d{1,2})[.:](\d{2})", _texto_de(item, ".day-hour"))
+        comprar, info = item.select_one("a.red[href^='http']"), item.select_one("a.grey[href^='http']")
+        eventos.append(Evento(
+            titulo=titulo[:130],
+            fuente="teatrocolon.org.ar",
+            categoria=normalizar_categoria(_texto_de(item, ".category"), titulo, "teatrocolon.org.ar"),
+            fecha=datetime(anio, int(m.group(2)), int(m.group(1))),
+            horario=f"{int(hora.group(1)):02d}:{hora.group(2)}" if hora else "",
+            lugar="Teatro Colón",
+            entradas=comprar["href"] if comprar else "",
+            url=info["href"] if info else "https://teatrocolon.org.ar/calendario/",
+        ))
+    return eventos
+
+
+def fetch_colon() -> list[Evento]:
+    """Calendario del Teatro Colón: este mes y el próximo."""
+    hoy = ahora_ba()
+    proximo = hoy.replace(day=1) + timedelta(days=32)
+    return [ev for mes in (hoy, proximo) for ev in _parsear_colon(
+        fetch_soup(f"https://teatrocolon.org.ar/calendario/?a={mes.year}&mes={mes.month}"), mes.year)]
+
+
+KONEX_CATEGORIAS = {"Ideas": "Charlas", "Festivales": "Música"}
+
+
+def _parsear_konex(soup: BeautifulSoup) -> list[Evento]:
+    eventos = []
+    for tarjeta in soup.select(".show_top"):
+        titulo, enlace = _texto_de(tarjeta, ".nombre"), tarjeta.select_one("a[href^='http']")
+        if not titulo or not enlace:
+            continue
+        cuando = _texto_de(tarjeta, ".informacion strong")
+        categoria = _texto_de(tarjeta, ".categoria")
+        horas = _texto_de(tarjeta, ".informacion").replace(cuando, "", 1)
+        # "Puertas 18 hs | Show 19 hs": importa la del show
+        m = re.search(r"(?:show|proyecci[oó]n)\s+(\d{1,2})(?::(\d{2}))?", horas, re.I) or re.search(r"(\d{1,2})(?::(\d{2}))?", horas)
+        eventos += [Evento(
+            titulo=titulo[:130],
+            fuente="cckonex.org",
+            categoria=normalizar_categoria(KONEX_CATEGORIAS.get(categoria, categoria), titulo),
+            fecha_texto=fechas.strip(),
+            horario=f"{int(m.group(1)):02d}:{m.group(2) or '00'}" if m else "",
+            lugar="Ciudad Cultural Konex",
+            direccion="Sarmiento 3131, Balvanera",
+            entradas=enlace["href"],
+            url=enlace["href"],
+        ) for fechas in cuando.split("|")]   # "20 y 27 de diciembre | 31 de enero"
+    return eventos
+
+
+def fetch_konex() -> list[Evento]:
+    return _parsear_konex(fetch_soup("https://www.cckonex.org/shows/"))
+
+
+def _parsear_moderno(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
+    eventos = []
+    for item in soup.select(".jet-listing-grid__item"):
+        enlace = item.select_one("h2 a[href]")
+        texto = " ".join(item.get_text(" ").split())
+        if not enlace or re.search(r"Modalidad:\s*Virtual", texto):
+            continue
+        titulo = enlace.get_text(" ", strip=True)
+        for dia, mes, hora, minuto in re.findall(r"(\d{1,2}) de (\w+)\s+(\d{1,2}):(\d{2}) h", texto):
+            if _sin_acentos(mes) not in MESES:
+                continue
+            eventos.append(Evento(
+                titulo=titulo[:130],
+                fuente="museomoderno.org",
+                categoria=normalizar_categoria("Museos", titulo),
+                fecha=_fecha_cercana(int(dia), MESES[_sin_acentos(mes)], hoy),
+                horario=f"{int(hora):02d}:{minuto}",
+                lugar="Museo Moderno",
+                direccion="Av. San Juan 350, San Telmo",
+                url=enlace["href"],
+            ))
+    return eventos
+
+
+def fetch_moderno() -> list[Evento]:
+    hoy = ahora_ba().replace(hour=0, minute=0, second=0, microsecond=0)
+    return _parsear_moderno(fetch_soup("https://museomoderno.org/agenda/"), hoy)
 
 
 def _parsear_complejo_teatral(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
@@ -1481,6 +1574,10 @@ def main():
     args = parser.parse_args()
 
     fuentes = [
+        # primero las salas: ante un repetido vale su hora, y las demás completan lo que falte
+        ("colon", fetch_colon),
+        ("konex", fetch_konex),
+        ("moderno", fetch_moderno),
         ("pogo", lambda: fetch_pogo_finde(args.dias)),
         ("limones", fetch_limones),
         ("bombo", fetch_bombo),
