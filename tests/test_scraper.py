@@ -781,3 +781,37 @@ def test_agenda_del_moderno_una_funcion_por_fecha_y_sin_virtuales():
     assert [(e.titulo, e.fecha, e.horario) for e in evs] == [
         ("Recorridos públicos", datetime(2026, 12, 27), "16:00"), ("Recorridos públicos", datetime(2027, 1, 6), "17:30")]
     assert s._parsear_moderno(_moderno("Virtual"), datetime(2026, 12, 26)) == []
+
+
+@pytest.mark.parametrize("extras, precio, gratis", [
+    ([("", "Mumm + 2 energizantes"), ("", "Lata Cerveza x 4 Latas de 500cc")], "Desde $ 8.000", False),
+    ([("ECO VASO - NO INCLUYE INGRESO", "$2.500.-"), ("PARKING", "$1.000.-")], "Desde $ 8.000", False),
+])
+def test_passline_no_toma_bebidas_ni_vasos_como_entrada(extras, precio, gratis):
+    ficha = _passline("", ("Sin cargo", "Entrada Liberada"), ("Primera tanda", "$8.000.-"), *extras)
+    assert s._precio_ofertas(ficha) == precio
+
+
+def test_passline_solo_entrada_libre_mas_productos_es_gratis():
+    ficha = _passline("", ("Entrada Liberada", "Entrada Liberada"), ("", "PARKING Cochera desde las 18hs"), ("", "VASO GROOVE"))
+    assert s._precio_ofertas(ficha) == ""
+    assert [o["libre"] for o in s._ofertas(ficha)] == [True]
+
+
+def test_ticketera_caida_deja_el_motivo_en_el_registro(monkeypatch, capsys):
+    monkeypatch.setattr(s.time, "sleep", lambda _: None)
+    def falla(url):
+        raise s.requests.HTTPError("403 Client Error")
+    monkeypatch.setattr(s, "fetch_soup", falla)
+    s.completar_desde_ticketeras([Evento("A", "x", fecha=HOY, entradas="https://www.allaccess.com.ar/event/a")])
+    assert "1 sin leer (403 Client Error)" in capsys.readouterr().out
+
+
+def test_passline_ignora_las_tandas_agotadas():
+    def fila(nombre, valor, cantidad):
+        return f"<tr><td>{nombre}</td><td>{valor}</td><td>{cantidad}</td></tr>"
+    def tabla(*filas):
+        return sopa('<table id="tabla_tickets_sin_codigo">' + "".join(filas) + "</table>")
+    libre, early = fila("Free", "Entrada Liberada", "AGOTADO"), fila("Early bird", "$6.000.-", "AGOTADO")
+    assert s._precio_ofertas(tabla(libre, early, fila("General", "$8.000.-", "0 1 2"))) == "Desde $ 8.000"
+    assert s._precio_ofertas(tabla(libre, early)) == "Agotado"
