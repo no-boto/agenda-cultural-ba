@@ -397,3 +397,97 @@ def test_recolectar_reintenta_fuentes_vacias_o_caidas(monkeypatch, capsys):
 
     assert s.recolectar([fuente(n) for n in ("vacia", "caida", "muerta")]) == [ev, ev]
     assert "[aviso] muerta: 0 eventos" in capsys.readouterr().out
+
+
+# --- Portal de la Ciudad (Linda) y turismo ---------------------------------
+
+FICHA_LINDA = r'''<main><h1>Feria | Parque Centenario</h1>
+<div><h3>Disfrutá del evento</h3><p>Entrada</p><p>Libre y gratuita</p>
+<p>Ubicación</p><p>Parque Centenario</p><p>Av. Díaz Vélez y Campichuelo</p><button>Agregar a Favoritos</button></div></main>
+<script>self.__next_f.push([1,"1f:[\"$\",\"$L3e\",null,{\"barrioActual\":\"Caballito\"}]\n20:[\"$\",\"$L3f\",null,{\"latitud\":-34.608,\"longitud\":-58.436,\"titulo\":\"Parque Centenario\"}]
+23:[\"$\",\"span\",null,{\"children\":\"30/12/2026\"}]\n24:[\"$\",\"span\",null,{\"children\":[\"16:00\",\"hs\"]}]
+25:[\"$\",\"span\",null,{\"children\":\"15/01/2027\"}],[\"$\",\"span\",null,{\"children\":[\"21:30\",\"hs\"]}]
+26:[\"$\",\"span\",null,{\"children\":\"15/01/2027\"}],[\"$\",\"span\",null,{\"children\":[\"19:30\",\"hs\"]}]"])</script>'''
+
+
+def test_ficha_linda_da_un_evento_por_fecha_con_anio_y_ubicacion():
+    evs = s._parsear_ficha_linda(FICHA_LINDA, "Ferias", "https://linda/x")
+    assert [(e.fecha, e.horario) for e in evs] == [
+        (datetime(2026, 12, 30), "16:00"), (datetime(2027, 1, 15), "19:30")]
+    e = evs[0]
+    assert (e.titulo, e.lugar, e.direccion, e.barrio) == (
+        "Feria | Parque Centenario", "Parque Centenario", "Av. Díaz Vélez y Campichuelo", "Caballito")
+    assert (e.lat, e.lng, e.gratis, e.url) == (-34.608, -58.436, True, "https://linda/x")
+
+
+def test_ficha_linda_sin_fechas_futuras_no_da_eventos():
+    assert s._parsear_ficha_linda("<h1>Feria vieja</h1>", "", "https://linda/x") == []
+
+
+@pytest.mark.parametrize("fechas, vigente", [
+    ("27 de diciembre", True),
+    ("23, 26, 27 de diciembre", True),
+    ("5 de diciembre", False),
+    ("Del 15 al 19 de diciembre", False),
+    ("6, 7, 8 de diciembre y más", True),        # puede seguir: lo dice la ficha
+    ("15, 16, 17 de enero y más", True),
+    ("Del 11 al 13 de febrero", False),          # fuera de los 30 días
+])
+def test_tarjeta_gcba_puede_estar_vigente(fechas, vigente):
+    assert s._puede_estar_vigente(fechas, HOY, 30) is vigente
+
+
+@pytest.mark.parametrize("texto, dia, hora", [
+    ("Martes, miércoles y sábado, 20 h. Domingo, 17 h. ", 26, "20:00"),
+    ("Martes, miércoles y sábado, 20 h. Domingo, 17 h. ", 27, "17:00"),
+    ("Lunes a miércoles, de 10 a 20 h. Jueves 24, de 12 a 15 h. Fines de semana, 11 h.", 24, "12:00"),
+    ("Lunes a miércoles, de 10 a 20 h. Jueves 24, de 12 a 15 h. Fines de semana, 11 h.", 22, "10:00"),
+    ("Lunes a miércoles, de 10 a 20 h. Jueves 24, de 12 a 15 h. Fines de semana, 11 h.", 27, "11:00"),
+    ("Todos los días, 10:30, 13 y 15 h.", 25, "10:30"),
+    ("Jueves, viernes y sábados", 26, ""),
+    ("Lunes, 11 h.", 27, ""),
+    ("Domingos a miércoles, de 9 a 21 h. Jueves a sábados, de 9 a 23:45 h.", 26, "09:00"),
+    ("Domingo 27, 21 h. ", 27, "21:00"),
+    ("Sábado 26 y domingo 27, 15:30 h. ", 27, "15:30"),
+])
+def test_horario_del_dia(texto, dia, hora):
+    assert s._horario_del_dia(texto, datetime(2026, 12, dia)) == hora
+
+
+def turismo(**cambios):
+    a = {"nombre_actividad": "Viva &#34;Frida&#34;", "proveedor": "MALBA", "calle_altura": "Figueroa Alcorta 3415",
+         "barrio": "Palermo", "precio_filtro": " ", "categoria_actividad_filtro": "Artes visuales",
+         "dias_filtro": "viernes,sabado,domingo", "fecha_inicio": "2026-12-26",
+         "dias_horarios": "Viernes a domingos, 12 h.", "url_boton": "https://malba.org.ar",
+         "latitud": "-34.577", "longitud": "-58.403", **cambios}
+    return sopa("<h2>Desde el lunes 21 al domingo 27 de diciembre</h2><script>const json = `\n"
+                + s.json.dumps([a]) + "`;</script>")
+
+
+def test_turismo_expande_los_dias_de_la_semana_publicada():
+    evs = s._parsear_turismo(turismo(), HOY)
+    assert [e.fecha.day for e in evs] == [26, 27]     # desde fecha_inicio hasta el domingo publicado
+    e = evs[0]
+    assert (e.titulo, e.lugar, e.horario, e.lat, e.gratis) == ('Viva "Frida"', "MALBA", "12:00", -34.577, False)
+    assert e.categoria == "Arte y Exposiciones"
+
+
+def test_turismo_descarta_paseos_permanentes_y_semanas_vencidas():
+    diaria = "lunes,martes,miercoles,jueves,viernes,sabado,domingo"
+    assert s._parsear_turismo(turismo(categoria_actividad_filtro="Visita guiada", dias_filtro=diaria), HOY) == []
+    assert s._parsear_turismo(turismo(), datetime(2026, 12, 29)) == []
+
+
+def test_turismo_visita_guiada_es_paseo_y_deporte_no_es_agenda():
+    assert s._parsear_turismo(turismo(categoria_actividad_filtro="Visita guiada"), HOY)[0].categoria == "Cultura y Paseos"
+    assert s._parsear_turismo(turismo(categoria_actividad_filtro="Deporte"), HOY) == []
+
+
+def test_turismo_gratis_y_sin_sala_fija():
+    e = s._parsear_turismo(turismo(precio_filtro="0", proveedor="Distintos puntos"), HOY)[0]
+    assert e.gratis and e.lat is None and e.lugar == "Distintos puntos"
+
+
+def test_turismo_no_marca_gratis_lo_que_se_vende_en_una_ticketera():
+    a = turismo(precio_filtro="0", url_boton="https://www.laruralticket.com.ar/event/hotwheels")
+    assert s._parsear_turismo(a, HOY)[0].gratis is False
