@@ -12,9 +12,11 @@ import json
 import time
 import argparse
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, asdict, replace
 from typing import Optional
+from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -526,11 +528,16 @@ POGO_CATEGORIAS = {
 }
 
 
+def _escape_json(m: re.Match) -> str:
+    """Quita la barra de los escapes que JSON no admite (Passline escribe \\')."""
+    return m.group(0) if m.group(1) in '"\\/bfnrtu' else m.group(1)
+
+
 def _json_ld_evento(soup: BeautifulSoup) -> dict:
     """Devuelve el primer objeto schema.org de tipo evento de la página."""
     for script in soup.select('script[type="application/ld+json"]'):
         try:
-            datos = json.loads(script.string or "")
+            datos = json.loads(re.sub(r"\\(.)", _escape_json, script.string or ""), strict=False)
         except ValueError:
             continue
         for item in datos if isinstance(datos, list) else [datos]:
@@ -642,9 +649,26 @@ def _parsear_limones(soup: BeautifulSoup) -> list[Evento]:
     return eventos
 
 
+def _aplicar_ficha_limones(ev: Evento, soup: BeautifulSoup) -> None:
+    enlace = soup.select_one("a.ticket-link[href^='http']")
+    ev.entradas = enlace["href"] if enlace else ""
+    direccion = ((_json_ld_evento(soup).get("location") or {}).get("address") or {}).get("streetAddress") or ""
+    ev.direccion = ev.direccion or limpiar_lugar(direccion)
+
+
 def fetch_limones() -> list[Evento]:
-    """Agenda independiente de recitales."""
-    return _parsear_limones(fetch_soup("https://limones.ar/"))
+    """Agenda independiente de recitales, con la ficha de cada uno."""
+    eventos = _parsear_limones(fetch_soup("https://limones.ar/"))
+    fallidas = 0
+    for ev in eventos:
+        try:
+            _aplicar_ficha_limones(ev, fetch_soup(ev.url, timeout=12))
+        except Exception:
+            fallidas += 1   # queda con los datos del listado
+        time.sleep(PAUSA_POGO)
+    if fallidas:
+        print(f"[aviso] limones: {fallidas} de {len(eventos)} fichas no se pudieron leer")
+    return eventos
 
 
 def fetch_quepasaen() -> list[Evento]:
@@ -908,10 +932,23 @@ def fetch_bombo() -> list[Evento]:
     return _parsear_bombo(fetch_soup("https://wearebombo.com/eventos/ar"))
 
 
-def _precio_bombo(soup: BeautifulSoup) -> str:
-    """Entrada individual más barata que todavía se vende; los combos exigen ir de a varios."""
+def _ofertas(soup: BeautifulSoup) -> list[dict]:
+    """Entradas de la ficha: las del JSON-LD o, en Passline, las de su tabla."""
+    filas = [f.select("td") for f in soup.select("#tabla_tickets_sin_codigo tr") if f.select_one("select")]
+    if filas:
+        return [{
+            "name": next(iter(celdas[0].stripped_strings), ""),
+            "price": re.sub(r"\D", "", celdas[1].get_text()),
+            "libre": "liberada" in celdas[1].get_text().lower(),
+        } for celdas in filas if len(celdas) > 1]
     ofertas = _json_ld_evento(soup).get("offers") or []
-    ofertas = [o for o in (ofertas if isinstance(ofertas, list) else [ofertas]) if o.get("price")]
+    return ofertas if isinstance(ofertas, list) else [ofertas]
+
+
+def _precio_ofertas(soup: BeautifulSoup) -> str:
+    """Entrada individual más barata que todavía se vende; los combos exigen ir de a varios."""
+    # precio 0 no es gratis: Venti lo pone siempre
+    ofertas = [o for o in _ofertas(soup) if float(o.get("price") or 0) > 0]
     en_venta = [o for o in ofertas if not str(o.get("availability", "")).endswith("SoldOut")]
     if not en_venta:
         return "Agotado" if ofertas else ""
@@ -920,23 +957,63 @@ def _precio_bombo(soup: BeautifulSoup) -> str:
     return f"Desde $ {minimo:,.0f}".replace(",", ".")
 
 
-def completar_precios(eventos: list[Evento]) -> None:
-    """Busca en Bombo el precio de los eventos que otra web publicó sin él."""
-    leidos: dict[str, str] = {}
-    fallas = 0
+def _inicio_ticketera(soup: BeautifulSoup) -> Optional[datetime]:
+    """Fecha y hora de Buenos Aires que informa la ficha, si trae hora."""
+    # Passline: "Sábado 26 de Diciembre 2026 - 23:55 hrs."
+    m = re.search(r"(\d{1,2}) de (\w+) (\d{4}) - (\d{1,2}):(\d{2})", _texto_de(soup, "#li_fecha_inicio"))
+    if m and _sin_acentos(m.group(2)) in MESES:
+        return datetime(int(m.group(3)), MESES[_sin_acentos(m.group(2))], int(m.group(1)), int(m.group(4)), int(m.group(5)))
+    texto = str(_json_ld_evento(soup).get("startDate") or "")
+    if "T" not in texto:
+        return None
+    try:
+        inicio = datetime.fromisoformat(re.sub(r"\.\d+", "", texto).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return inicio.astimezone(TZ_BA).replace(tzinfo=None) if inicio.tzinfo else inicio
+
+
+def _hora_ticketera(soup: BeautifulSoup, fecha: Optional[datetime]) -> str:
+    """La hora, solo si la ficha habla del mismo día que el evento."""
+    inicio = _inicio_ticketera(soup)
+    return inicio.strftime("%H:%M") if inicio and fecha and inicio.date() == fecha.date() else ""
+
+
+# Pausa entre fichas de cada ticketera; Venti pide 10 segundos en su robots.txt
+TICKETERAS = {"wearebombo.com": 0.5, "www.allaccess.com.ar": 1, "www.passline.com": 1, "venti.live": 10}
+
+
+def completar_desde_ticketeras(eventos: list[Evento]) -> None:
+    """Completa la hora y el precio que la agenda publicó vacíos con la ficha de la ticketera."""
+    por_sitio: dict[str, dict[str, list[Evento]]] = {}
     for ev in eventos:
-        if ev.precio or ev.gratis or not ev.entradas.startswith("https://wearebombo.com/evento/"):
-            continue
-        if ev.entradas not in leidos:
+        sitio = urlparse(ev.entradas).netloc
+        if sitio in TICKETERAS and (not ev.horario or not (ev.precio or ev.gratis)):
+            por_sitio.setdefault(sitio, {}).setdefault(ev.entradas, []).append(ev)
+
+    def leer(sitio: str) -> str:
+        horas = precios = fallas = 0
+        for url, evs in por_sitio[sitio].items():
             try:
-                leidos[ev.entradas] = _precio_bombo(fetch_soup(ev.entradas))
-            except requests.RequestException:
-                leidos[ev.entradas] = ""
+                soup = fetch_soup(url)
+                for ev in evs:
+                    if not ev.horario:
+                        ev.horario = _hora_ticketera(soup, ev.fecha)
+                        horas += bool(ev.horario)
+                    if not (ev.precio or ev.gratis):
+                        ev.precio = _precio_ofertas(soup)
+                        ofertas = _ofertas(soup)
+                        ev.gratis = bool(ofertas) and all(o.get("libre") for o in ofertas)
+                        precios += bool(ev.precio or ev.gratis)
+            except Exception:
                 fallas += 1
-            time.sleep(PAUSA_POGO)
-        ev.precio = leidos[ev.entradas]
-    if leidos:
-        print(f"[info] precios de Bombo: {len(leidos)} fichas, {fallas} sin leer")
+            time.sleep(TICKETERAS[sitio])
+        return f"[info] {sitio}: {len(por_sitio[sitio])} fichas, {horas} horas y {precios} precios completados, {fallas} sin leer"
+
+    if por_sitio:
+        with ThreadPoolExecutor(len(por_sitio)) as hilos:   # un hilo por sitio
+            for linea in hilos.map(leer, por_sitio):
+                print(linea)
 
 
 def _parsear_complejo_teatral(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
@@ -1219,12 +1296,21 @@ def _palabras_distintivas(e: Evento) -> set[str]:
     return titulo - lugar - {g.rstrip("s") for g in _GENERICAS}
 
 
+def _misma_entrada(a: Evento, b: Evento) -> bool:
+    """Las dos webs mandan a comprar a la misma ficha, y no son dos funciones distintas del día."""
+    enlaces = [urlparse(e.entradas) for e in (a, b)]
+    fichas = [(u.netloc.removeprefix("www."), u.path.strip("/").lower()) for u in enlaces]
+    return bool(fichas[0][1]) and fichas[0] == fichas[1] and (not a.horario or not b.horario or a.horario == b.horario)
+
+
 def _es_el_mismo(a: Evento, b: Evento) -> bool:
     """Mismo día y mismo título; o, entre webs distintas, las palabras de uno contenidas en el otro y la misma sala."""
     if a.fecha != b.fecha:
         return False
     ta, tb = a.clave_titulo(), b.clave_titulo()
     if ta == tb:
+        return True
+    if a.fuente != b.fuente and _misma_entrada(a, b):
         return True
     if a.fuente == b.fuente or min(len(ta), len(tb)) < 5:
         return False
@@ -1423,7 +1509,7 @@ def main():
     if len(eventos_semana) < MIN_EVENTOS:
         raise SystemExit(f"Solo {len(eventos_semana)} eventos: no se genera la página para no pisar la anterior")
 
-    completar_precios(eventos_semana)
+    completar_desde_ticketeras(eventos_semana)
     geocodificar_eventos(eventos_semana + obras_sin_fecha)
     html_final = generar_html(eventos_semana, args.dias, obras_sin_fecha, ahora)
 
