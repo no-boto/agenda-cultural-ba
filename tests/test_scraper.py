@@ -578,3 +578,63 @@ def test_sala_sin_nombre_exacto_usa_el_barrio(monkeypatch, tmp_path):
 ])
 def test_es_fuera_de_la_ciudad(titulo, lugar, fuera):
     assert s._es_fuera_de_la_ciudad(Evento(titulo, "x", lugar=lugar)) is fuera
+
+
+# --- Precios ---------------------------------------------------------------
+
+def _bombo(*ofertas):
+    return sopa('<script type="application/ld+json">' + s.json.dumps({"@type": "MusicEvent", "offers": [
+        {"name": n, "price": p, "availability": f"https://schema.org/{d}"} for n, p, d in ofertas]}) + "</script>")
+
+
+@pytest.mark.parametrize("ofertas, precio", [
+    ([("Early Bird", 30000, "SoldOut"), ("Lote 2", 40000, "InStock"), ("VIP", 65000, "InStock")], "Desde $ 40.000"),
+    ([("Lote 2", 20000, "InStock"), ("Lote 2 Combo 2 Pax", 18000, "InStock")], "Desde $ 20.000"),   # el combo exige ir de a dos
+    ([("Combo 2x1", 18000, "InStock")], "Desde $ 18.000"),
+    ([("Lote 1", 20000, "SoldOut")], "Agotado"),
+    ([], ""),
+])
+def test_precio_bombo_es_la_entrada_individual_mas_barata_disponible(ofertas, precio):
+    assert s._precio_bombo(_bombo(*ofertas)) == precio
+
+
+def test_completar_precios_solo_consulta_lo_que_falta(monkeypatch):
+    pedidos = []
+    monkeypatch.setattr(s.time, "sleep", lambda _: None)
+    monkeypatch.setattr(s, "fetch_soup", lambda url: pedidos.append(url) or _bombo(("General", 9000, "InStock")))
+    b = "https://wearebombo.com/evento/x"
+    evs = [Evento("A", "x", entradas=b), Evento("B", "x", entradas=b), Evento("C", "x", precio="$ 5.000", entradas=b + "2"),
+           Evento("D", "x", gratis=True, entradas=b + "3"), Evento("E", "x", entradas="https://www.passline.com/y")]
+    s.completar_precios(evs)
+    assert [e.precio for e in evs] == ["Desde $ 9.000", "Desde $ 9.000", "$ 5.000", "", ""]
+    assert pedidos == [b]
+
+
+def test_completar_precios_sigue_si_la_ticketera_falla(monkeypatch):
+    def falla(url):
+        raise s.requests.ConnectionError("corte")
+    monkeypatch.setattr(s, "fetch_soup", falla)
+    ev = Evento("A", "x", entradas="https://wearebombo.com/evento/x")
+    s.completar_precios([ev])
+    assert ev.precio == ""
+
+
+def test_ficha_pogo_guarda_el_enlace_a_la_ticketera():
+    ev = Evento("A", "pogo.ar")
+    s._aplicar_ficha_pogo(ev, sopa('<script type="application/ld+json">{"@type":"MusicEvent","name":"A",'
+                                   '"offers":{"url":"https://www.passline.com/eventos/a"}}</script>'))
+    assert (ev.precio, ev.entradas) == ("", "https://www.passline.com/eventos/a")
+
+
+def test_ficha_linda_distingue_entrada_paga():
+    paga = FICHA_LINDA.replace("Libre y gratuita", "Con entrada paga")
+    assert s._parsear_ficha_linda(paga, "", "u")[0].pago
+    assert not s._parsear_ficha_linda(FICHA_LINDA, "", "u")[0].pago
+
+
+def test_pagina_lleva_entrada_paga_y_ticketera_solo_si_falta_el_precio():
+    evs = [Evento("A", "x", fecha=HOY, pago=True, entradas="https://t/a"),
+           Evento("B", "x", fecha=HOY, precio="$ 1", pago=True, entradas="https://t/b")]
+    a, b = s.datos_pagina(evs, 30, [], HOY)["eventos"]
+    assert (a["pago"], a["e"]) == (True, "https://t/a")
+    assert "pago" not in b and "e" not in b
