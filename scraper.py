@@ -334,6 +334,7 @@ class Evento:
     gratis: bool = False
     pago: bool = False   # la fuente dice que se paga, pero no cuánto
     entradas: str = ""   # enlace a la ticketera
+    gratis_hasta: str = ""   # "Gratis hasta las 2:00"; después se paga
     url: str = ""
     lat: Optional[float] = None
     lng: Optional[float] = None
@@ -946,6 +947,7 @@ def _ofertas(soup: BeautifulSoup) -> list[dict]:
             titulo = next(fila.select("td")[0].stripped_strings)
             entradas.append({
                 "name": titulo,
+                "detalle": nombre,
                 "price": monto.group(1).replace(".", "") if monto else "",
                 "libre": libre,
                 "availability": "SoldOut" if "agotado" in cantidad.lower() else "InStock",
@@ -966,6 +968,36 @@ def _precio_ofertas(soup: BeautifulSoup) -> str:
     individuales = [o for o in en_venta if not re.search(r"combo|pax|\b\d ?x ?\d\b", str(o.get("name", "")), re.I)]
     minimo = min(float(o["price"]) for o in individuales or en_venta)
     return f"Desde $ {minimo:,.0f}".replace(",", ".")
+
+
+def _es_gratis(soup: BeautifulSoup) -> bool:
+    """Todas las entradas son libres; las de cumpleaños no son para cualquiera."""
+    ofertas = [o for o in _ofertas(soup) if not re.search(r"cumplea", o.get("detalle", ""), re.I)]
+    return bool(ofertas) and all(o.get("libre") for o in ofertas)
+
+
+def _gratis_hasta(soup: BeautifulSoup) -> str:
+    """'Gratis hasta las 2:30' si quedan entradas libres con hora límite de ingreso."""
+    limites: dict[bool, list[tuple[int, int]]] = {}
+    for o in _ofertas(soup):
+        detalle = o.get("detalle", "")
+        if not o.get("libre") or o.get("availability") == "SoldOut" or re.search(r"cumplea", detalle, re.I):
+            continue
+        m = re.search(r"(?:hasta|\bh/)\s*(las?\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*(hs?\b|a\.?m|p\.?m)?", detalle, re.I)
+        if not m or not (m.group(1) or m.group(3) or m.group(4)):   # "hasta 4 entradas" no es una hora
+            continue
+        hora = int(m.group(2)) + (12 if (m.group(4) or "").lower().startswith("p") and int(m.group(2)) < 12 else 0)
+        if hora == 12 and (m.group(4) or "").lower().startswith("a"):
+            hora = 0
+        if hora < 24:
+            solo_damas = bool(re.search(r"dama|mujer|chicas|ladies", detalle, re.I))
+            limites.setdefault(solo_damas, []).append((hora, int(m.group(3) or 0)))
+    if not limites:
+        return ""
+    solo_damas = False not in limites
+    # la madrugada va después de la noche
+    hora, minuto = max(limites[solo_damas], key=lambda x: ((x[0] - 12) % 24, x[1]))
+    return f"{'Damas gratis' if solo_damas else 'Gratis'} hasta {'la' if hora == 1 else 'las'} {hora}:{minuto:02d}"
 
 
 def _inicio_ticketera(soup: BeautifulSoup) -> Optional[datetime]:
@@ -993,40 +1025,59 @@ def _hora_ticketera(soup: BeautifulSoup, fecha: Optional[datetime]) -> str:
 # Pausa entre fichas de cada ticketera; Venti pide 10 segundos en su robots.txt
 TICKETERAS = {"wearebombo.com": 0.5, "www.allaccess.com.ar": 1, "www.passline.com": 1, "venti.live": 10,
               "entradas.cckonex.org": 1}
+LECTURAS_A_LA_VEZ = {"www.passline.com": 3}   # tarda unos 4 segundos por ficha
+
+
+def _conviene_leer(ev: Evento, sitio: str) -> bool:
+    """Falta la hora o el precio, o es una fiesta de Passline, que suelen ser gratis hasta cierta hora."""
+    return sitio in TICKETERAS and (
+        not ev.horario or not (ev.precio or ev.gratis)
+        or (sitio == "www.passline.com" and ev.categoria == "Fiestas y Electrónica"))
+
+
+def _completar_con_ficha(ev: Evento, soup: BeautifulSoup) -> tuple[bool, bool, bool]:
+    """Llena lo que falta e informa si aportó hora, precio y 'gratis hasta'."""
+    sin_hora, sin_precio = not ev.horario, not (ev.precio or ev.gratis)
+    if sin_hora:
+        ev.horario = _hora_ticketera(soup, ev.fecha)
+    ev.gratis_hasta = _gratis_hasta(soup)
+    if ev.gratis_hasta:
+        ev.gratis = False
+    if not (ev.precio or ev.gratis):
+        ev.precio = _precio_ofertas(soup)
+        ev.gratis = not ev.gratis_hasta and _es_gratis(soup)
+    return sin_hora and bool(ev.horario), sin_precio and bool(ev.precio or ev.gratis), bool(ev.gratis_hasta)
 
 
 def completar_desde_ticketeras(eventos: list[Evento]) -> None:
-    """Completa la hora y el precio que la agenda publicó vacíos con la ficha de la ticketera."""
+    """Completa la hora, el precio y el ingreso gratis con la ficha de la ticketera."""
     por_sitio: dict[str, dict[str, list[Evento]]] = {}
     for ev in eventos:
         sitio = urlparse(ev.entradas).netloc
-        if sitio in TICKETERAS and (not ev.horario or not (ev.precio or ev.gratis)):
+        if _conviene_leer(ev, sitio):
             por_sitio.setdefault(sitio, {}).setdefault(ev.entradas, []).append(ev)
 
-    def leer(sitio: str) -> str:
-        horas = precios = fallas = 0
-        motivo = ""
-        for url, evs in por_sitio[sitio].items():
+    def leer_sitio(sitio: str) -> str:
+        def leer_ficha(url: str):
             try:
                 soup = fetch_soup(url)
-                for ev in evs:
-                    if not ev.horario:
-                        ev.horario = _hora_ticketera(soup, ev.fecha)
-                        horas += bool(ev.horario)
-                    if not (ev.precio or ev.gratis):
-                        ev.precio = _precio_ofertas(soup)
-                        ofertas = _ofertas(soup)
-                        ev.gratis = bool(ofertas) and all(o.get("libre") for o in ofertas)
-                        precios += bool(ev.precio or ev.gratis)
+                return [_completar_con_ficha(ev, soup) for ev in por_sitio[sitio][url]]
             except Exception as exc:
-                fallas += 1
-                motivo = f" ({str(exc)[:160]})"
-            time.sleep(TICKETERAS[sitio])
-        return f"[info] {sitio}: {len(por_sitio[sitio])} fichas, {horas} horas y {precios} precios completados, {fallas} sin leer{motivo}"
+                return exc
+            finally:
+                time.sleep(TICKETERAS[sitio])
+
+        with ThreadPoolExecutor(LECTURAS_A_LA_VEZ.get(sitio, 1)) as lectores:
+            resultados = list(lectores.map(leer_ficha, por_sitio[sitio]))
+        fallas = [r for r in resultados if isinstance(r, Exception)]
+        horas, precios, libres = (
+            sum(aporte[n] for r in resultados if not isinstance(r, Exception) for aporte in r) for n in range(3))
+        return (f"[info] {sitio}: {len(resultados)} fichas, {horas} horas y {precios} precios completados, "
+                f"{libres} gratis hasta cierta hora, {len(fallas)} sin leer" + (f" ({str(fallas[-1])[:160]})" if fallas else ""))
 
     if por_sitio:
-        with ThreadPoolExecutor(len(por_sitio)) as hilos:   # un hilo por sitio
-            for linea in hilos.map(leer, por_sitio):
+        with ThreadPoolExecutor(len(por_sitio)) as hilos:   # cada sitio a su ritmo
+            for linea in hilos.map(leer_sitio, por_sitio):
                 print(linea)
 
 
@@ -1383,7 +1434,7 @@ def geocodificar_eventos(eventos: list[Evento], cache_path: str = "geocode_cache
 
 
 def _fusionar(destino: Evento, otro: Evento) -> None:
-    for campo in ("horario", "lugar", "direccion", "precio", "entradas"):
+    for campo in ("horario", "lugar", "direccion", "precio", "entradas", "gratis_hasta"):
         if not getattr(destino, campo):
             setattr(destino, campo, getattr(otro, campo))
     if destino.lat is None:
@@ -1470,6 +1521,7 @@ def _evento_para_pagina(e: Evento) -> dict:
         "c": e.categoria or "Cultura y Paseos",
         "p": "" if e.gratis else e.precio,
         "gratis": e.gratis,
+        "libre": e.gratis_hasta,
         "pago": e.pago and not (e.gratis or e.precio),
         "e": "" if e.horario and (e.gratis or e.precio) else _url_segura(e.entradas),
         "u": _url_segura(e.url),
