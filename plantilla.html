@@ -69,6 +69,16 @@
   /* Pestañas de días */
   .barra-dias { position: sticky; top: 0; z-index: 1100; background: var(--fondo); border-bottom: 1px solid var(--linea); }
   .dias { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding-top: 8px; padding-bottom: 8px; }
+  .dias.arrastrando { cursor: grabbing; user-select: none; }
+  .dias.arrastrando .dia { pointer-events: none; }
+  .tira { position: relative; max-width: 1240px; margin: 0 auto; }
+  .flecha { position: absolute; top: 0; bottom: 0; z-index: 1; width: 64px; display: flex; align-items: center; cursor: pointer; }
+  .flecha[hidden] { display: none; }
+  .flecha svg { width: 36px; height: 36px; padding: 8px; border-radius: 50%; background: var(--panel); fill: none; stroke: var(--tinta); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .flecha:hover svg { background: var(--azul); stroke: var(--sobre-azul); }
+  #dias-antes { left: 0; padding-left: 4px; background: linear-gradient(to right, var(--fondo) 65%, transparent); }
+  #dias-despues { right: 0; justify-content: flex-end; padding-right: 4px; background: linear-gradient(to left, var(--fondo) 65%, transparent); }
+  @media (hover: none) { .flecha { display: none; } }
   .dia { flex: none; min-width: 66px; padding: 7px 10px 8px; border-radius: 10px; text-align: center; line-height: 1.15; }
   .dia:hover { background: var(--panel); }
   .dia .sem { display: block; font-size: .8rem; color: var(--suave); }
@@ -221,7 +231,11 @@
 
 <main>
   <section id="v-dia" hidden>
-    <div class="barra-dias"><div class="ancho dias" id="dias" role="tablist" aria-label="Días"></div></div>
+    <div class="barra-dias"><div class="tira">
+      <button class="flecha" id="dias-antes" type="button" aria-label="Ver días anteriores" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div class="ancho dias" id="dias" role="tablist" aria-label="Días"></div>
+      <button class="flecha" id="dias-despues" type="button" aria-label="Ver días siguientes" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div></div>
     <div class="ancho" id="panel-dia" role="tabpanel" tabindex="-1">
       <div class="encabezado-dia"><h2 id="titulo-dia"></h2><span class="cuenta" id="cuenta-dia" aria-live="polite"></span></div>
       <p class="efemeride" id="efemeride"></p>
@@ -466,13 +480,17 @@ function dibujar() {
 function leerHash() {
   const [v, d] = location.hash.slice(1).split('/');
   estado.vista = ['varios', 'calendario', 'cartel'].includes(v) ? v : 'dia';
-  if (DIAS.includes(d)) estado.dia = d;
+  const cambia = DIAS.includes(d) && d !== estado.dia;
+  if (cambia) estado.dia = d;
   dibujar();
   centrarDia();
+  /* Al cambiar de día se vuelve al principio de la lista, con las pestañas a la vista */
+  if (cambia && estado.vista === 'dia') scrollTo(0, Math.min(scrollY, $('v-dia').offsetTop));
 }
 function centrarDia() {
   const t = $(`tab-${estado.dia}`), c = $('dias');
   if (t) c.scrollLeft = t.offsetLeft - c.offsetLeft - (c.clientWidth - t.clientWidth) / 2;
+  actualizarFlechas();
 }
 function ir(vista, dia) {
   const h = vista === 'dia' ? `#dia/${dia || estado.dia}` : `#${vista}`;
@@ -505,9 +523,41 @@ document.addEventListener('click', ev => {
 $('dias').addEventListener('keydown', ev => {
   const paso = { ArrowRight: 1, ArrowLeft: -1 }[ev.key]; if (!paso) return;
   const d = DIAS[DIAS.indexOf(estado.dia) + paso]; if (!d) return;
-  ev.preventDefault(); estado.dia = d; history.replaceState(null, '', `#dia/${d}`); leerHash(); $(`tab-${d}`).focus();
+  ev.preventDefault(); history.replaceState(null, '', `#dia/${d}`); leerHash(); $(`tab-${d}`).focus();
 });
-$('dias').addEventListener('wheel', ev => { if (!ev.shiftKey && Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { ev.currentTarget.scrollLeft += ev.deltaY; ev.preventDefault(); } }, { passive: false });
+/* Tira de días con mouse: rueda, flechas y arrastre */
+const tira = $('dias');
+const suave = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+function actualizarFlechas() {
+  $('dias-antes').hidden = tira.scrollLeft < 2;
+  $('dias-despues').hidden = tira.scrollLeft > tira.scrollWidth - tira.clientWidth - 2;
+}
+tira.addEventListener('scroll', actualizarFlechas, { passive: true });
+addEventListener('resize', actualizarFlechas);
+$('dias-antes').addEventListener('click', () => tira.scrollBy({ left: -tira.clientWidth * .75, behavior: suave }));
+$('dias-despues').addEventListener('click', () => tira.scrollBy({ left: tira.clientWidth * .75, behavior: suave }));
+tira.addEventListener('wheel', ev => {
+  if (ev.shiftKey || Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+  const antes = tira.scrollLeft;
+  tira.scrollLeft += ev.deltaY * (ev.deltaMode === 1 ? 32 : 1);
+  if (tira.scrollLeft !== antes) ev.preventDefault();   // en la punta, la rueda vuelve a mover la página
+}, { passive: false });
+let arrastre = null, seArrastro = false;
+tira.addEventListener('dragstart', ev => ev.preventDefault());
+tira.addEventListener('pointerdown', ev => {
+  seArrastro = false;
+  if (ev.pointerType === 'mouse' && ev.button === 0) arrastre = { x: ev.clientX, inicio: tira.scrollLeft };
+});
+addEventListener('pointermove', ev => {
+  if (!arrastre) return;
+  const dx = ev.clientX - arrastre.x;
+  if (!seArrastro && Math.abs(dx) < 6) return;
+  seArrastro = true; tira.classList.add('arrastrando');
+  tira.scrollLeft = arrastre.inicio - dx;
+});
+for (const fin of ['pointerup', 'pointercancel']) addEventListener(fin, () => { arrastre = null; tira.classList.remove('arrastrando'); });
+/* Soltar después de arrastrar no elige un día */
+tira.addEventListener('click', ev => { if (seArrastro) { ev.stopPropagation(); ev.preventDefault(); seArrastro = false; } }, true);
 let espera;
 $('buscar').addEventListener('input', ev => { clearTimeout(espera); espera = setTimeout(() => { estado.texto = plano(ev.target.value.trim()); dibujar(); }, 120); });
 addEventListener('hashchange', leerHash);
