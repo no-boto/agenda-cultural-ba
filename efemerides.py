@@ -29,19 +29,19 @@ KEYWORDS_ARGENTINA = (
     "argentin", "buenos aires", "porteñ", "maradona", "messi", "gardel",
     "charly garc", "spinetta", "cerati", "borges", "cortázar", "cortazar",
     "fangio", "ginóbili", "ginobili", "vilas", "sabatini", "del potro",
-    "boca juniors", "river plate", "independiente", "racing club", "san lorenzo",
+    "boca juniors", "river plate", "club atlético independiente", "racing club", "san lorenzo",
     "estudiantes de la plata", "newell", "rosario central", "vélez", "velez",
-    "soda stereo", "patricio rey", "redonditos", "sumo", "divididos", "almendra",
+    "soda stereo", "patricio rey", "redonditos", "divididos", "almendra",
     "sui generis", "serú girán", "seru giran", "piazzolla", "mercedes sosa",
     "fito páez", "fito paez", "calamaro", "ataque 77", "los fabulosos cadillacs",
     "quino", "mafalda", "fontanarrosa", "favaloro", "leloir", "houssay", "milstein",
     "papa francisco", "bergoglio", "san martín", "belgrano", "sarmiento",
-    "perón", "evita", "alfonsín", "malvinas", "patagonia", "córdoba", "rosario",
+    "perón", "alfonsín", "malvinas", "patagonia",
     "mendoza", "tucumán", "mar del plata", "bariloche", "ushuaia", "iguazú",
     "obelisco", "teatro colón", "teatro colon", "casa rosada", "caminito",
     "la bombonera", "el monumental", "luna park", "obras sanitarias",
     "conicet", "ypf", "aerolíneas argentinas", "subte", "birome", "dulce de leche",
-    "tango", "folklore", "chamamé", "truco", "empanada", "asado", "mate",
+    "tango", "folklore", "chamamé", "empanada", "asado",
     "selección argentina", "albiceleste", "los pumas", "las leonas",
 )
 
@@ -115,7 +115,8 @@ def _normalizar(texto: str) -> str:
 
 def _es_argentina(texto: str) -> bool:
     norm = _normalizar(texto)
-    return any(_normalizar(kw) in norm for kw in KEYWORDS_ARGENTINA)
+    # Desde el inicio de palabra: "argentin" cubre argentino/a/os, pero "tango" no matchea "rectángulo"
+    return any(re.search(r"\b" + re.escape(_normalizar(kw)), norm) for kw in KEYWORDS_ARGENTINA)
 
 
 def _puntaje_curiosidad(texto: str) -> int:
@@ -150,12 +151,7 @@ def efemeride_del_dia(fecha: datetime, cantidad: int = 1) -> list[str]:
                 texto = item.get("text", "").strip()
                 if not texto:
                     continue
-                # También revisamos los títulos de páginas enlazadas en Wikipedia
-                paginas_txt = " ".join(
-                    p.get("titles", {}).get("normalized", "") + " " + p.get("description", "")
-                    for p in item.get("pages", [])
-                )
-                if not (_es_argentina(texto) or _es_argentina(paginas_txt)):
+                if not _es_argentina(texto):
                     continue
 
                 anio = item.get("year")

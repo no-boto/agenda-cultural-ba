@@ -1,2 +1,7 @@
 __pycache__/
 .pytest_cache/
+index.html
+reporte.html
+eventos.json
+geocode_cache.json
+sitio/
