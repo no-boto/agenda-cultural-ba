@@ -12,9 +12,11 @@ import json
 import time
 import argparse
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, asdict, replace
 from typing import Optional
+from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -283,6 +285,7 @@ CATEGORIAS_PALABRAS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 CATEGORIA_POR_FUENTE = {
+    "teatrocolon.org.ar": "Música y Recitales",
     "wearebombo.com": "Fiestas y Electrónica",
     "pogo.ar": "Música y Recitales",
     "limones.ar": "Música y Recitales",
@@ -526,11 +529,16 @@ POGO_CATEGORIAS = {
 }
 
 
+def _escape_json(m: re.Match) -> str:
+    """Quita la barra de los escapes que JSON no admite (Passline escribe \\')."""
+    return m.group(0) if m.group(1) in '"\\/bfnrtu' else m.group(1)
+
+
 def _json_ld_evento(soup: BeautifulSoup) -> dict:
     """Devuelve el primer objeto schema.org de tipo evento de la página."""
     for script in soup.select('script[type="application/ld+json"]'):
         try:
-            datos = json.loads(script.string or "")
+            datos = json.loads(re.sub(r"\\(.)", _escape_json, script.string or ""), strict=False)
         except ValueError:
             continue
         for item in datos if isinstance(datos, list) else [datos]:
@@ -642,9 +650,26 @@ def _parsear_limones(soup: BeautifulSoup) -> list[Evento]:
     return eventos
 
 
+def _aplicar_ficha_limones(ev: Evento, soup: BeautifulSoup) -> None:
+    enlace = soup.select_one("a.ticket-link[href^='http']")
+    ev.entradas = enlace["href"] if enlace else ""
+    direccion = ((_json_ld_evento(soup).get("location") or {}).get("address") or {}).get("streetAddress") or ""
+    ev.direccion = ev.direccion or limpiar_lugar(direccion)
+
+
 def fetch_limones() -> list[Evento]:
-    """Agenda independiente de recitales."""
-    return _parsear_limones(fetch_soup("https://limones.ar/"))
+    """Agenda independiente de recitales, con la ficha de cada uno."""
+    eventos = _parsear_limones(fetch_soup("https://limones.ar/"))
+    fallidas = 0
+    for ev in eventos:
+        try:
+            _aplicar_ficha_limones(ev, fetch_soup(ev.url, timeout=12))
+        except Exception:
+            fallidas += 1   # queda con los datos del listado
+        time.sleep(PAUSA_POGO)
+    if fallidas:
+        print(f"[aviso] limones: {fallidas} de {len(eventos)} fichas no se pudieron leer")
+    return eventos
 
 
 def fetch_quepasaen() -> list[Evento]:
@@ -908,10 +933,23 @@ def fetch_bombo() -> list[Evento]:
     return _parsear_bombo(fetch_soup("https://wearebombo.com/eventos/ar"))
 
 
-def _precio_bombo(soup: BeautifulSoup) -> str:
-    """Entrada individual más barata que todavía se vende; los combos exigen ir de a varios."""
+def _ofertas(soup: BeautifulSoup) -> list[dict]:
+    """Entradas de la ficha: las del JSON-LD o, en Passline, las de su tabla."""
+    filas = [f.select("td") for f in soup.select("#tabla_tickets_sin_codigo tr") if f.select_one("select")]
+    if filas:
+        return [{
+            "name": next(iter(celdas[0].stripped_strings), ""),
+            "price": re.sub(r"\D", "", celdas[1].get_text()),
+            "libre": "liberada" in celdas[1].get_text().lower(),
+        } for celdas in filas if len(celdas) > 1]
     ofertas = _json_ld_evento(soup).get("offers") or []
-    ofertas = [o for o in (ofertas if isinstance(ofertas, list) else [ofertas]) if o.get("price")]
+    return ofertas if isinstance(ofertas, list) else [ofertas]
+
+
+def _precio_ofertas(soup: BeautifulSoup) -> str:
+    """Entrada individual más barata que todavía se vende; los combos exigen ir de a varios."""
+    # precio 0 no es gratis: Venti lo pone siempre
+    ofertas = [o for o in _ofertas(soup) if float(o.get("price") or 0) > 0]
     en_venta = [o for o in ofertas if not str(o.get("availability", "")).endswith("SoldOut")]
     if not en_venta:
         return "Agotado" if ofertas else ""
@@ -920,23 +958,155 @@ def _precio_bombo(soup: BeautifulSoup) -> str:
     return f"Desde $ {minimo:,.0f}".replace(",", ".")
 
 
-def completar_precios(eventos: list[Evento]) -> None:
-    """Busca en Bombo el precio de los eventos que otra web publicó sin él."""
-    leidos: dict[str, str] = {}
-    fallas = 0
+def _inicio_ticketera(soup: BeautifulSoup) -> Optional[datetime]:
+    """Fecha y hora de Buenos Aires que informa la ficha, si trae hora."""
+    # Passline: "Sábado 26 de Diciembre 2026 - 23:55 hrs."
+    m = re.search(r"(\d{1,2}) de (\w+) (\d{4}) - (\d{1,2}):(\d{2})", _texto_de(soup, "#li_fecha_inicio"))
+    if m and _sin_acentos(m.group(2)) in MESES:
+        return datetime(int(m.group(3)), MESES[_sin_acentos(m.group(2))], int(m.group(1)), int(m.group(4)), int(m.group(5)))
+    texto = str(_json_ld_evento(soup).get("startDate") or "")
+    if "T" not in texto:
+        return None
+    try:
+        inicio = datetime.fromisoformat(re.sub(r"\.\d+", "", texto).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return inicio.astimezone(TZ_BA).replace(tzinfo=None) if inicio.tzinfo else inicio
+
+
+def _hora_ticketera(soup: BeautifulSoup, fecha: Optional[datetime]) -> str:
+    """La hora, solo si la ficha habla del mismo día que el evento."""
+    inicio = _inicio_ticketera(soup)
+    return inicio.strftime("%H:%M") if inicio and fecha and inicio.date() == fecha.date() else ""
+
+
+# Pausa entre fichas de cada ticketera; Venti pide 10 segundos en su robots.txt
+TICKETERAS = {"wearebombo.com": 0.5, "www.allaccess.com.ar": 1, "www.passline.com": 1, "venti.live": 10,
+              "entradas.cckonex.org": 1}
+
+
+def completar_desde_ticketeras(eventos: list[Evento]) -> None:
+    """Completa la hora y el precio que la agenda publicó vacíos con la ficha de la ticketera."""
+    por_sitio: dict[str, dict[str, list[Evento]]] = {}
     for ev in eventos:
-        if ev.precio or ev.gratis or not ev.entradas.startswith("https://wearebombo.com/evento/"):
-            continue
-        if ev.entradas not in leidos:
+        sitio = urlparse(ev.entradas).netloc
+        if sitio in TICKETERAS and (not ev.horario or not (ev.precio or ev.gratis)):
+            por_sitio.setdefault(sitio, {}).setdefault(ev.entradas, []).append(ev)
+
+    def leer(sitio: str) -> str:
+        horas = precios = fallas = 0
+        for url, evs in por_sitio[sitio].items():
             try:
-                leidos[ev.entradas] = _precio_bombo(fetch_soup(ev.entradas))
-            except requests.RequestException:
-                leidos[ev.entradas] = ""
+                soup = fetch_soup(url)
+                for ev in evs:
+                    if not ev.horario:
+                        ev.horario = _hora_ticketera(soup, ev.fecha)
+                        horas += bool(ev.horario)
+                    if not (ev.precio or ev.gratis):
+                        ev.precio = _precio_ofertas(soup)
+                        ofertas = _ofertas(soup)
+                        ev.gratis = bool(ofertas) and all(o.get("libre") for o in ofertas)
+                        precios += bool(ev.precio or ev.gratis)
+            except Exception:
                 fallas += 1
-            time.sleep(PAUSA_POGO)
-        ev.precio = leidos[ev.entradas]
-    if leidos:
-        print(f"[info] precios de Bombo: {len(leidos)} fichas, {fallas} sin leer")
+            time.sleep(TICKETERAS[sitio])
+        return f"[info] {sitio}: {len(por_sitio[sitio])} fichas, {horas} horas y {precios} precios completados, {fallas} sin leer"
+
+    if por_sitio:
+        with ThreadPoolExecutor(len(por_sitio)) as hilos:   # un hilo por sitio
+            for linea in hilos.map(leer, por_sitio):
+                print(linea)
+
+
+def _parsear_colon(soup: BeautifulSoup, anio: int) -> list[Evento]:
+    eventos = []
+    for item in soup.select(".calendar-item[id^='day-']"):
+        m = re.fullmatch(r"day-(\d+)-(\d+)", item["id"])
+        titulo = _texto_de(item, "h1")
+        if not m or not titulo:
+            continue
+        hora = re.search(r"(\d{1,2})[.:](\d{2})", _texto_de(item, ".day-hour"))
+        comprar, info = item.select_one("a.red[href^='http']"), item.select_one("a.grey[href^='http']")
+        eventos.append(Evento(
+            titulo=titulo[:130],
+            fuente="teatrocolon.org.ar",
+            categoria=normalizar_categoria(_texto_de(item, ".category"), titulo, "teatrocolon.org.ar"),
+            fecha=datetime(anio, int(m.group(2)), int(m.group(1))),
+            horario=f"{int(hora.group(1)):02d}:{hora.group(2)}" if hora else "",
+            lugar="Teatro Colón",
+            entradas=comprar["href"] if comprar else "",
+            url=info["href"] if info else "https://teatrocolon.org.ar/calendario/",
+        ))
+    return eventos
+
+
+def fetch_colon() -> list[Evento]:
+    """Calendario del Teatro Colón: este mes y el próximo."""
+    hoy = ahora_ba()
+    proximo = hoy.replace(day=1) + timedelta(days=32)
+    return [ev for mes in (hoy, proximo) for ev in _parsear_colon(
+        fetch_soup(f"https://teatrocolon.org.ar/calendario/?a={mes.year}&mes={mes.month}"), mes.year)]
+
+
+KONEX_CATEGORIAS = {"Ideas": "Charlas", "Festivales": "Música"}
+
+
+def _parsear_konex(soup: BeautifulSoup) -> list[Evento]:
+    eventos = []
+    for tarjeta in soup.select(".show_top"):
+        titulo, enlace = _texto_de(tarjeta, ".nombre"), tarjeta.select_one("a[href^='http']")
+        if not titulo or not enlace:
+            continue
+        cuando = _texto_de(tarjeta, ".informacion strong")
+        categoria = _texto_de(tarjeta, ".categoria")
+        horas = _texto_de(tarjeta, ".informacion").replace(cuando, "", 1)
+        # "Puertas 18 hs | Show 19 hs": importa la del show
+        m = re.search(r"(?:show|proyecci[oó]n)\s+(\d{1,2})(?::(\d{2}))?", horas, re.I) or re.search(r"(\d{1,2})(?::(\d{2}))?", horas)
+        eventos += [Evento(
+            titulo=titulo[:130],
+            fuente="cckonex.org",
+            categoria=normalizar_categoria(KONEX_CATEGORIAS.get(categoria, categoria), titulo),
+            fecha_texto=fechas.strip(),
+            horario=f"{int(m.group(1)):02d}:{m.group(2) or '00'}" if m else "",
+            lugar="Ciudad Cultural Konex",
+            direccion="Sarmiento 3131, Balvanera",
+            entradas=enlace["href"],
+            url=enlace["href"],
+        ) for fechas in cuando.split("|")]   # "20 y 27 de diciembre | 31 de enero"
+    return eventos
+
+
+def fetch_konex() -> list[Evento]:
+    return _parsear_konex(fetch_soup("https://www.cckonex.org/shows/"))
+
+
+def _parsear_moderno(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
+    eventos = []
+    for item in soup.select(".jet-listing-grid__item"):
+        enlace = item.select_one("h2 a[href]")
+        texto = " ".join(item.get_text(" ").split())
+        if not enlace or re.search(r"Modalidad:\s*Virtual", texto):
+            continue
+        titulo = enlace.get_text(" ", strip=True)
+        for dia, mes, hora, minuto in re.findall(r"(\d{1,2}) de (\w+)\s+(\d{1,2}):(\d{2}) h", texto):
+            if _sin_acentos(mes) not in MESES:
+                continue
+            eventos.append(Evento(
+                titulo=titulo[:130],
+                fuente="museomoderno.org",
+                categoria=normalizar_categoria("Museos", titulo),
+                fecha=_fecha_cercana(int(dia), MESES[_sin_acentos(mes)], hoy),
+                horario=f"{int(hora):02d}:{minuto}",
+                lugar="Museo Moderno",
+                direccion="Av. San Juan 350, San Telmo",
+                url=enlace["href"],
+            ))
+    return eventos
+
+
+def fetch_moderno() -> list[Evento]:
+    hoy = ahora_ba().replace(hour=0, minute=0, second=0, microsecond=0)
+    return _parsear_moderno(fetch_soup("https://museomoderno.org/agenda/"), hoy)
 
 
 def _parsear_complejo_teatral(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
@@ -1219,12 +1389,21 @@ def _palabras_distintivas(e: Evento) -> set[str]:
     return titulo - lugar - {g.rstrip("s") for g in _GENERICAS}
 
 
+def _misma_entrada(a: Evento, b: Evento) -> bool:
+    """Las dos webs mandan a comprar a la misma ficha, y no son dos funciones distintas del día."""
+    enlaces = [urlparse(e.entradas) for e in (a, b)]
+    fichas = [(u.netloc.removeprefix("www."), u.path.strip("/").lower()) for u in enlaces]
+    return bool(fichas[0][1]) and fichas[0] == fichas[1] and (not a.horario or not b.horario or a.horario == b.horario)
+
+
 def _es_el_mismo(a: Evento, b: Evento) -> bool:
     """Mismo día y mismo título; o, entre webs distintas, las palabras de uno contenidas en el otro y la misma sala."""
     if a.fecha != b.fecha:
         return False
     ta, tb = a.clave_titulo(), b.clave_titulo()
     if ta == tb:
+        return True
+    if a.fuente != b.fuente and _misma_entrada(a, b):
         return True
     if a.fuente == b.fuente or min(len(ta), len(tb)) < 5:
         return False
@@ -1280,7 +1459,7 @@ def _evento_para_pagina(e: Evento) -> dict:
         "p": "" if e.gratis else e.precio,
         "gratis": e.gratis,
         "pago": e.pago and not (e.gratis or e.precio),
-        "e": "" if e.gratis or e.precio else _url_segura(e.entradas),
+        "e": "" if e.horario and (e.gratis or e.precio) else _url_segura(e.entradas),
         "u": _url_segura(e.url),
         "w": e.fuente,
         "la": e.lat,
@@ -1395,6 +1574,10 @@ def main():
     args = parser.parse_args()
 
     fuentes = [
+        # primero las salas: ante un repetido vale su hora, y las demás completan lo que falte
+        ("colon", fetch_colon),
+        ("konex", fetch_konex),
+        ("moderno", fetch_moderno),
         ("pogo", lambda: fetch_pogo_finde(args.dias)),
         ("limones", fetch_limones),
         ("bombo", fetch_bombo),
@@ -1423,7 +1606,7 @@ def main():
     if len(eventos_semana) < MIN_EVENTOS:
         raise SystemExit(f"Solo {len(eventos_semana)} eventos: no se genera la página para no pisar la anterior")
 
-    completar_precios(eventos_semana)
+    completar_desde_ticketeras(eventos_semana)
     geocodificar_eventos(eventos_semana + obras_sin_fecha)
     html_final = generar_html(eventos_semana, args.dias, obras_sin_fecha, ahora)
 

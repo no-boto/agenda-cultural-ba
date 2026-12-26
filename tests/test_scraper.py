@@ -595,7 +595,7 @@ def _bombo(*ofertas):
     ([], ""),
 ])
 def test_precio_bombo_es_la_entrada_individual_mas_barata_disponible(ofertas, precio):
-    assert s._precio_bombo(_bombo(*ofertas)) == precio
+    assert s._precio_ofertas(_bombo(*ofertas)) == precio
 
 
 def test_completar_precios_solo_consulta_lo_que_falta(monkeypatch):
@@ -603,9 +603,9 @@ def test_completar_precios_solo_consulta_lo_que_falta(monkeypatch):
     monkeypatch.setattr(s.time, "sleep", lambda _: None)
     monkeypatch.setattr(s, "fetch_soup", lambda url: pedidos.append(url) or _bombo(("General", 9000, "InStock")))
     b = "https://wearebombo.com/evento/x"
-    evs = [Evento("A", "x", entradas=b), Evento("B", "x", entradas=b), Evento("C", "x", precio="$ 5.000", entradas=b + "2"),
-           Evento("D", "x", gratis=True, entradas=b + "3"), Evento("E", "x", entradas="https://www.passline.com/y")]
-    s.completar_precios(evs)
+    evs = [Evento("A", "x", entradas=b), Evento("B", "x", entradas=b), Evento("C", "x", horario="20:00", precio="$ 5.000", entradas=b + "2"),
+           Evento("D", "x", horario="20:00", gratis=True, entradas=b + "3"), Evento("E", "x", entradas="https://otra.com/y")]
+    s.completar_desde_ticketeras(evs)
     assert [e.precio for e in evs] == ["Desde $ 9.000", "Desde $ 9.000", "$ 5.000", "", ""]
     assert pedidos == [b]
 
@@ -615,7 +615,7 @@ def test_completar_precios_sigue_si_la_ticketera_falla(monkeypatch):
         raise s.requests.ConnectionError("corte")
     monkeypatch.setattr(s, "fetch_soup", falla)
     ev = Evento("A", "x", entradas="https://wearebombo.com/evento/x")
-    s.completar_precios([ev])
+    s.completar_desde_ticketeras([ev])
     assert ev.precio == ""
 
 
@@ -634,7 +634,150 @@ def test_ficha_linda_distingue_entrada_paga():
 
 def test_pagina_lleva_entrada_paga_y_ticketera_solo_si_falta_el_precio():
     evs = [Evento("A", "x", fecha=HOY, pago=True, entradas="https://t/a"),
-           Evento("B", "x", fecha=HOY, precio="$ 1", pago=True, entradas="https://t/b")]
-    a, b = s.datos_pagina(evs, 30, [], HOY)["eventos"]
+           Evento("B", "x", fecha=HOY, precio="$ 1", horario="20:00", pago=True, entradas="https://t/b")]
+    a, b = sorted(s.datos_pagina(evs, 30, [], HOY)["eventos"], key=lambda e: e["t"])
     assert (a["pago"], a["e"]) == (True, "https://t/a")
     assert "pago" not in b and "e" not in b
+
+
+def test_pagina_lleva_la_ticketera_si_falta_la_hora_aunque_haya_precio():
+    evs = [Evento("A", "x", fecha=HOY, precio="$ 1", entradas="https://t/a"),
+           Evento("B", "x", fecha=HOY, precio="$ 1", horario="20:00", entradas="https://t/b")]
+    a, b = sorted(s.datos_pagina(evs, 30, [], HOY)["eventos"], key=lambda e: e["t"])
+    assert a["e"] == "https://t/a" and "e" not in b
+
+
+# --- Ticketeras: horas y precios que la agenda publicó sin completar -------
+
+def _ficha_entrada(inicio, **oferta):
+    return sopa('<script type="application/ld+json">' + s.json.dumps(
+        {"@type": "Event", "startDate": inicio, "offers": oferta}) + "</script>")
+
+
+@pytest.mark.parametrize("inicio, hora", [
+    ("2026-12-27T02:59:00Z", "23:59"),        # AllAccess y Venti informan en UTC
+    ("2026-12-27T02:59:00.000Z", "23:59"),
+    ("2026-12-26T23:55:00-03:00", "23:55"),   # Passline, en hora local
+    ("2026-12-27T23:00:00-03:00", ""),        # es la función de otro día
+    ("2026-12-26", ""),
+    ("", ""),
+])
+def test_hora_de_la_ticketera_solo_si_es_del_mismo_dia(inicio, hora):
+    assert s._hora_ticketera(_ficha_entrada(inicio), datetime(2026, 12, 26)) == hora
+
+
+def test_precio_de_ticketera_agregado_y_cero():
+    assert s._precio_ofertas(_ficha_entrada("", price="15000.00", availability="https://schema.org/InStock")) == "Desde $ 15.000"
+    assert s._precio_ofertas(_ficha_entrada("", price="0")) == ""   # Venti pone 0 siempre: no significa gratis
+
+
+def test_json_ld_tolera_escapes_invalidos_y_saltos():
+    ficha = sopa('<script type="application/ld+json">{"@type":"Event","name":"D\\\\\\\'Agostino\n","startDate":"x"}</script>')
+    assert s._json_ld_evento(ficha)["startDate"] == "x"
+
+
+def test_completar_desde_ticketeras_llena_hora_y_precio_sin_pisar(monkeypatch):
+    pedidos = []
+    monkeypatch.setattr(s.time, "sleep", lambda _: None)
+    monkeypatch.setattr(s, "fetch_soup", lambda url: pedidos.append(url) or _ficha_entrada("2026-12-27T02:59:00Z", price=30000))
+    aa, pl = "https://www.allaccess.com.ar/event/", "https://www.passline.com/eventos/"
+    dia = datetime(2026, 12, 26)
+    evs = [Evento("Zenith", "x", fecha=dia, precio="$ 5", entradas=aa + "z"),
+           Evento("B", "x", fecha=dia, horario="20:00", entradas=pl + "b"),
+           Evento("C", "x", fecha=dia, horario="20:00", precio="$ 1", entradas=pl + "c"),
+           Evento("D", "x", fecha=dia, entradas="https://otra.com/d")]
+    s.completar_desde_ticketeras(evs)
+    assert [(e.horario, e.precio) for e in evs] == [("23:59", "$ 5"), ("20:00", "Desde $ 30.000"), ("20:00", "$ 1"), ("", "")]
+    assert sorted(pedidos) == [aa + "z", pl + "b"]
+
+
+def _passline(cuando, *filas):
+    return sopa(f'<li id="li_fecha_inicio"><i></i>{cuando}\n</li><table id="tabla_tickets_sin_codigo"><tr><th>Tipo de Ticket</th></tr>'
+                + "".join(f"<tr><td><div>{n}<br/><span>detalle 2x1</span></div></td><td>{v}</td><td><select></select></td></tr>" for n, v in filas)
+                + "<tr><td></td><td></td></tr></table>")
+
+
+@pytest.mark.parametrize("filas, precio, gratis", [
+    ([("PROMOCIÓN 2x1", "$9.000.-"), ("ENTRADA VIP", "$20.000.-"), ("GENERAL", "$15.000.-")], "Desde $ 15.000", False),
+    ([("FREE hasta 2:30", "Entrada Liberada"), ("Early bird", "$10.000.-")], "Desde $ 10.000", False),
+    ([("Entrada", "Entrada Liberada")], "", True),
+    ([], "", False),
+])
+def test_ficha_passline_da_hora_y_precio_aunque_no_tenga_json_ld(monkeypatch, filas, precio, gratis):
+    monkeypatch.setattr(s.time, "sleep", lambda _: None)
+    monkeypatch.setattr(s, "fetch_soup", lambda url: _passline("Sábado 26 de Diciembre 2026 - 23:55 hrs.", *filas))
+    ev = Evento("A", "x", fecha=datetime(2026, 12, 26), entradas="https://www.passline.com/eventos/a")
+    s.completar_desde_ticketeras([ev])
+    assert (ev.horario, ev.precio, ev.gratis) == ("23:55", precio, gratis)
+
+
+def test_mismo_enlace_de_compra_en_dos_webs_es_un_solo_evento():
+    e = "https://www.passline.com/eventos/power-up"
+    a = Evento("Power Up: Anime y Videojuegos", "pogo.ar", fecha=HOY, horario="17:00", lugar="C Art Media", entradas=e)
+    b = Evento("Power Up Orchestra", "limones.ar", fecha=HOY, lugar="C Art Media", direccion="Av. Corrientes 6271", entradas=e + "/")
+    unico, = s.dedupe([a, b])
+    assert (unico.titulo, unico.horario, unico.direccion) == (a.titulo, "17:00", "Av. Corrientes 6271")
+
+
+@pytest.mark.parametrize("cambio", [
+    {"horario": "21:00"},                             # otra función del mismo día
+    {"entradas": "https://www.passline.com/"},        # portada de la ticketera, no una ficha
+    {"fuente": "pogo.ar"},                            # la misma web los publicó por separado
+])
+def test_enlace_de_compra_no_une_eventos_distintos(cambio):
+    e = cambio.get("entradas", "https://www.passline.com/eventos/x")
+    a = Evento("Obra uno", "pogo.ar", fecha=HOY, horario="17:00", lugar="Sala", entradas=e)
+    b = Evento(**({"titulo": "Otra cosa", "fuente": "limones.ar", "fecha": HOY, "lugar": "Sala", "entradas": e} | cambio))
+    assert len(s.dedupe([a, b])) == 2
+
+
+def test_ficha_limones_aporta_ticketera_y_direccion():
+    ev = Evento("Power Up", "limones.ar")
+    s._aplicar_ficha_limones(ev, sopa('<script type="application/ld+json">{"@type":"MusicEvent","location":{"address":{"streetAddress":"Av. Corrientes 6271"}}}</script>'
+                                      '<a class="ticket-link" href="https://www.passline.com/eventos/power-up">Entradas</a>'))
+    assert (ev.entradas, ev.direccion) == ("https://www.passline.com/eventos/power-up", "Av. Corrientes 6271")
+
+
+# --- Salas con agenda propia: Teatro Colón, Konex y Museo Moderno ----------
+
+def test_calendario_del_colon():
+    ev, = s._parsear_colon(sopa("""<div class="calendar-item" id="day-15-1"><div class="day-hour">vie_20.30 hs</div>
+        <div class="category">Ballet</div><h1><i>El cascanueces</i></h1><div class="buttons">
+        <a class="button red" href="https://entradas/x">Comprar</a><a class="button grey" href="https://teatrocolon.org.ar/produccion/x/">+ info</a></div></div>"""), 2027)
+    assert (ev.titulo, ev.fecha, ev.horario, ev.lugar) == ("El cascanueces", datetime(2027, 1, 15), "20:30", "Teatro Colón")
+    assert (ev.entradas, ev.url) == ("https://entradas/x", "https://teatrocolon.org.ar/produccion/x/")
+
+
+@pytest.mark.parametrize("info, hora", [
+    ("<strong>Sábado 26 de diciembre</strong><br/>Puertas 18 hs | Show 19 hs", "19:00"),
+    ("<strong>Jueves 14 de enero</strong><br/>Puerta 20 hs | Show 20:30 hs", "20:30"),
+    ("<strong>Domingo 17 de enero</strong><br/>Puerta 19 hs | Proyección 20 hs", "20:00"),
+    ("<strong>8 y 21 de noviembre</strong><br/>16 y 18 hs", "16:00"),
+    ("<strong>Miércoles 20 de enero</strong><br/>Desde las 18 hs", "18:00"),
+    ("<strong>Todos los lunes</strong>", ""),
+])
+def test_shows_del_konex_usan_la_hora_del_show_y_no_la_de_puertas(info, hora):
+    ev, = s._parsear_konex(sopa(f"""<div class="show_top"><a href="https://entradas.cckonex.org/event/x"></a><div class="categoria">Música</div>
+        <div class="informacion"><p>{info}</p></div><div class="nombre">Artista</div><div class="ubicacion"><span>Patio</span></div></div>"""))
+    assert (ev.titulo, ev.horario, ev.lugar, ev.entradas) == ("Artista", hora, "Ciudad Cultural Konex", "https://entradas.cckonex.org/event/x")
+
+
+def test_konex_expande_las_fechas_de_la_tarjeta(monkeypatch):
+    monkeypatch.setattr(s, "ahora_ba", lambda: datetime(2026, 12, 26, 9))
+    evs = s._parsear_konex(sopa("""<div class="show_top"><a href="https://feverup.com/m/1"></a><div class="categoria">Ideas</div><div class="informacion">
+        <p><strong>8 y 21 de noviembre | 20 y 27 de diciembre | 31 de enero</strong><br/>16 y 18 hs</p></div><div class="nombre">Ballet</div></div>"""))
+    assert {(e.horario, e.categoria) for e in evs} == {("16:00", "Charlas, Talleres y Literatura")}
+    assert [e.fecha for e in s.filtrar_semana(s.expandir_fechas(evs, datetime(2026, 12, 26), 40), 40)] == [datetime(2026, 12, 27), datetime(2027, 1, 31)]
+
+
+def _moderno(modalidad):
+    return sopa(f"""<div class="jet-listing-grid__item"><div>Actividades</div><h2><a href="https://museomoderno.org/agenda/r/">Recorridos públicos</a></h2>
+        <div>Modalidad:</div><div>{modalidad}</div><div>Fechas:</div><div>Domingo 27 de
+ Diciembre</div><div>16:00  h</div><div>Miércoles 6 de Enero</div><div>17:30 h</div></div>""")
+
+
+def test_agenda_del_moderno_una_funcion_por_fecha_y_sin_virtuales():
+    evs = s._parsear_moderno(_moderno("Presencial"), datetime(2026, 12, 26))
+    assert [(e.titulo, e.fecha, e.horario) for e in evs] == [
+        ("Recorridos públicos", datetime(2026, 12, 27), "16:00"), ("Recorridos públicos", datetime(2027, 1, 6), "17:30")]
+    assert s._parsear_moderno(_moderno("Virtual"), datetime(2026, 12, 26)) == []
