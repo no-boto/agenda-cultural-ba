@@ -329,6 +329,8 @@ class Evento:
     barrio: str = ""
     precio: str = ""
     gratis: bool = False
+    pago: bool = False   # la fuente dice que se paga, pero no cuánto
+    entradas: str = ""   # enlace a la ticketera
     url: str = ""
     lat: Optional[float] = None
     lng: Optional[float] = None
@@ -557,6 +559,7 @@ def _aplicar_ficha_pogo(ev: Evento, soup: BeautifulSoup) -> None:
     if coords.get("latitude") and coords.get("longitude"):
         ev.lat, ev.lng = float(coords["latitude"]), float(coords["longitude"])
 
+    ev.entradas = (datos.get("offers") or {}).get("url") or ""
     precio = (datos.get("offers") or {}).get("price")
     if precio:
         ev.precio = f"Desde $ {float(precio):,.0f}".replace(",", ".")
@@ -740,6 +743,7 @@ def _parsear_ficha_linda(html_ficha: str, etiquetas: str, url: str) -> list[Even
         direccion=direccion,
         barrio=barrio.group(1) if barrio else "",
         gratis="Libre y gratuita" in textos,
+        pago="Con entrada paga" in textos,
         lat=float(punto.group(1)) if punto else None,
         lng=float(punto.group(2)) if punto else None,
         url=url,
@@ -893,7 +897,8 @@ def _parsear_bombo(soup: BeautifulSoup) -> list[Evento]:
             fecha=datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None,
             horario=m.group(4) if m else "",
             lugar=limpiar_lugar(lugar.rsplit("·", 1)[0]),
-            url=href if href.startswith("http") else f"https://wearebombo.com{href}",
+            entradas=requests.compat.urljoin("https://wearebombo.com", href),
+            url=requests.compat.urljoin("https://wearebombo.com", href),
         ))
     return eventos
 
@@ -901,6 +906,37 @@ def _parsear_bombo(soup: BeautifulSoup) -> list[Evento]:
 def fetch_bombo() -> list[Evento]:
     """Bombo: fiestas electrónicas en CABA."""
     return _parsear_bombo(fetch_soup("https://wearebombo.com/eventos/ar"))
+
+
+def _precio_bombo(soup: BeautifulSoup) -> str:
+    """Entrada individual más barata que todavía se vende; los combos exigen ir de a varios."""
+    ofertas = _json_ld_evento(soup).get("offers") or []
+    ofertas = [o for o in (ofertas if isinstance(ofertas, list) else [ofertas]) if o.get("price")]
+    en_venta = [o for o in ofertas if not str(o.get("availability", "")).endswith("SoldOut")]
+    if not en_venta:
+        return "Agotado" if ofertas else ""
+    individuales = [o for o in en_venta if not re.search(r"combo|pax|\b\d ?x ?\d\b", str(o.get("name", "")), re.I)]
+    minimo = min(float(o["price"]) for o in individuales or en_venta)
+    return f"Desde $ {minimo:,.0f}".replace(",", ".")
+
+
+def completar_precios(eventos: list[Evento]) -> None:
+    """Busca en Bombo el precio de los eventos que otra web publicó sin él."""
+    leidos: dict[str, str] = {}
+    fallas = 0
+    for ev in eventos:
+        if ev.precio or ev.gratis or not ev.entradas.startswith("https://wearebombo.com/evento/"):
+            continue
+        if ev.entradas not in leidos:
+            try:
+                leidos[ev.entradas] = _precio_bombo(fetch_soup(ev.entradas))
+            except requests.RequestException:
+                leidos[ev.entradas] = ""
+                fallas += 1
+            time.sleep(PAUSA_POGO)
+        ev.precio = leidos[ev.entradas]
+    if leidos:
+        print(f"[info] precios de Bombo: {len(leidos)} fichas, {fallas} sin leer")
 
 
 def _parsear_complejo_teatral(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
@@ -1165,12 +1201,13 @@ def geocodificar_eventos(eventos: list[Evento], cache_path: str = "geocode_cache
 
 
 def _fusionar(destino: Evento, otro: Evento) -> None:
-    for campo in ("horario", "lugar", "direccion", "precio"):
+    for campo in ("horario", "lugar", "direccion", "precio", "entradas"):
         if not getattr(destino, campo):
             setattr(destino, campo, getattr(otro, campo))
     if destino.lat is None:
         destino.lat, destino.lng = otro.lat, otro.lng
     destino.gratis = destino.gratis or otro.gratis
+    destino.pago = destino.pago or otro.pago
 
 
 _GENERICAS = set("a al con de del el en exposicion la las lo los muestra para por un una y".split())
@@ -1242,6 +1279,8 @@ def _evento_para_pagina(e: Evento) -> dict:
         "c": e.categoria or "Cultura y Paseos",
         "p": "" if e.gratis else e.precio,
         "gratis": e.gratis,
+        "pago": e.pago and not (e.gratis or e.precio),
+        "e": "" if e.gratis or e.precio else _url_segura(e.entradas),
         "u": _url_segura(e.url),
         "w": e.fuente,
         "la": e.lat,
@@ -1384,6 +1423,7 @@ def main():
     if len(eventos_semana) < MIN_EVENTOS:
         raise SystemExit(f"Solo {len(eventos_semana)} eventos: no se genera la página para no pisar la anterior")
 
+    completar_precios(eventos_semana)
     geocodificar_eventos(eventos_semana + obras_sin_fecha)
     html_final = generar_html(eventos_semana, args.dias, obras_sin_fecha, ahora)
 

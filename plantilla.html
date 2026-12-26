@@ -115,6 +115,8 @@
   .precio { text-align: right; line-height: 26px; white-space: nowrap; font-size: .95rem; font-variant-numeric: tabular-nums; }
   .precio small { color: var(--suave); font-size: .82rem; }
   .gratis { font-weight: 700; }
+  .ver-precio { color: var(--suave); font-size: .88rem; text-underline-offset: 3px; }
+  .ver-precio:hover { color: var(--tinta); }
   .fila.activa { background: var(--resalte); box-shadow: -12px 0 0 var(--resalte), 12px 0 0 var(--resalte); }
   .vacio-msg { padding: 48px 0; max-width: 52ch; }
   .vacio-msg p { margin: 0 0 12px; }
@@ -302,7 +304,9 @@ const hayFiltros = () => estado.cats.size || estado.gratis || estado.texto;
 const color = c => `--c:${LINEAS[c][1]};--ct:${LINEAS[c][2]}`;
 const insignia = c => `<span class="linea" style="${color(c)}" title="${esc(c)}"><span aria-hidden="true">${LINEAS[c][0]}</span><span class="solo-lector">${esc(c)}</span></span>`;
 const enlace = e => e.u ? `<a class="titulo" href="${esc(e.u)}" target="_blank" rel="noopener noreferrer" style="${color(e.c)}">${esc(e.t)}</a>` : `<span class="titulo">${esc(e.t)}</span>`;
-const precio = e => e.gratis ? '<span class="gratis">Gratis</span>' : e.p ? esc(e.p).replace(/^desde/i, '<small>desde</small>') : '';
+const precio = e => e.gratis ? '<span class="gratis">Gratis</span>' : e.p ? esc(e.p).replace(/^desde/i, '<small>desde</small>')
+  : e.e || e.u ? `<a class="ver-precio" href="${esc(e.e || e.u)}" target="_blank" rel="noopener" aria-label="${e.pago ? 'Entrada paga' : 'Ver precio'} de ${esc(e.t)}">${e.pago ? 'Entrada paga' : 'Ver precio'}</a>`
+  : e.pago ? 'Entrada paga' : '';
 const sinResultados = donde => `<div class="vacio-msg"><p>${hayFiltros() ? `Ningún evento ${donde} coincide con los filtros.` : `Todavía no hay eventos cargados ${donde}.`}</p>${hayFiltros() ? '<button type="button" data-limpiar>Quitar filtros</button>' : ''}</div>`;
 
 /* ---------- Día por día ---------- */
