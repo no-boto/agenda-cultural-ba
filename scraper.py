@@ -935,13 +935,23 @@ def fetch_bombo() -> list[Evento]:
 
 def _ofertas(soup: BeautifulSoup) -> list[dict]:
     """Entradas de la ficha: las del JSON-LD o, en Passline, las de su tabla."""
-    filas = [f.select("td") for f in soup.select("#tabla_tickets_sin_codigo tr") if f.select_one("select")]
-    if filas:
-        return [{
-            "name": next(iter(celdas[0].stripped_strings), ""),
-            "price": re.sub(r"\D", "", celdas[1].get_text()),
-            "libre": "liberada" in celdas[1].get_text().lower(),
-        } for celdas in filas if len(celdas) > 1]
+    entradas = []
+    for fila in soup.select("#tabla_tickets_sin_codigo tr"):
+        nombre, valor, cantidad = ([c.get_text(" ", strip=True) for c in fila.select("td")] + [""] * 3)[:3]
+        # la misma tabla vende bebidas, vasos y estacionamiento
+        if not nombre or re.search(r"no incluye (?:el )?ingreso|\beco ?vaso|parking|estacionamiento|cochera", nombre, re.I):
+            continue
+        monto, libre = re.match(r"\$\s*([\d.]+)", valor), "liberada" in valor.lower()
+        if monto or libre:
+            titulo = next(fila.select("td")[0].stripped_strings)
+            entradas.append({
+                "name": titulo,
+                "price": monto.group(1).replace(".", "") if monto else "",
+                "libre": libre,
+                "availability": "SoldOut" if "agotado" in cantidad.lower() else "InStock",
+            })
+    if entradas:
+        return entradas
     ofertas = _json_ld_evento(soup).get("offers") or []
     return ofertas if isinstance(ofertas, list) else [ofertas]
 
@@ -995,6 +1005,7 @@ def completar_desde_ticketeras(eventos: list[Evento]) -> None:
 
     def leer(sitio: str) -> str:
         horas = precios = fallas = 0
+        motivo = ""
         for url, evs in por_sitio[sitio].items():
             try:
                 soup = fetch_soup(url)
@@ -1007,10 +1018,11 @@ def completar_desde_ticketeras(eventos: list[Evento]) -> None:
                         ofertas = _ofertas(soup)
                         ev.gratis = bool(ofertas) and all(o.get("libre") for o in ofertas)
                         precios += bool(ev.precio or ev.gratis)
-            except Exception:
+            except Exception as exc:
                 fallas += 1
+                motivo = f" ({str(exc)[:160]})"
             time.sleep(TICKETERAS[sitio])
-        return f"[info] {sitio}: {len(por_sitio[sitio])} fichas, {horas} horas y {precios} precios completados, {fallas} sin leer"
+        return f"[info] {sitio}: {len(por_sitio[sitio])} fichas, {horas} horas y {precios} precios completados, {fallas} sin leer{motivo}"
 
     if por_sitio:
         with ThreadPoolExecutor(len(por_sitio)) as hilos:   # un hilo por sitio
