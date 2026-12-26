@@ -815,3 +815,58 @@ def test_passline_ignora_las_tandas_agotadas():
     libre, early = fila("Free", "Entrada Liberada", "AGOTADO"), fila("Early bird", "$6.000.-", "AGOTADO")
     assert s._precio_ofertas(tabla(libre, early, fila("General", "$8.000.-", "0 1 2"))) == "Desde $ 8.000"
     assert s._precio_ofertas(tabla(libre, early)) == "Agotado"
+
+
+# --- Gratis hasta cierta hora ----------------------------------------------
+
+def _tabla(*filas):
+    return sopa('<table id="tabla_tickets_sin_codigo">' + "".join(
+        f"<tr><td>{n}</td><td>{v}</td><td>{c}</td></tr>" for n, v, c in filas) + "</table>")
+
+
+L, V = "Entrada Liberada", "0 1 2"
+
+
+@pytest.mark.parametrize("filas, esperado", [
+    ([("Ingreso Free hasta 2:30hs", L, V), ("Ingreso Free Cumpleaños", L, V)], "Gratis hasta las 2:30"),
+    ([("INVITACIONES unisex hasta la 1 am (Sujeto a capacidad)", L, V)], "Gratis hasta la 1:00"),
+    ([("Entrada SIN CARGO<br/>Entrada válida hasta la 1:30.", L, V)], "Gratis hasta la 1:30"),
+    ([("Entrada Liberada (ingreso free hasta las 3am!)", L, V)], "Gratis hasta las 3:00"),
+    ([("Entrada gratuita (hasta 00:00hs) Free Admission (Before 00:00)", L, V)], "Gratis hasta las 0:00"),
+    ([("INGRESO FREE MUJERES hasta 23 hs", L, V), ("INGRESO FREE HOMBRES hasta 23 hs", L, V)], "Gratis hasta las 23:00"),
+    ([("FREEPASS DAMAS h/ 2:30 Am", L, V), ("FREEPASS CABALLEROS h/ 2:00 Am", L, V)], "Gratis hasta las 2:00"),  # vale para todos
+    ([("Entrada free DAMAS (Valido hasta 2.30am)", L, V)], "Damas gratis hasta las 2:30"),
+    ([("Free hasta las 12 am", L, V)], "Gratis hasta las 0:00"),
+    ([("INGRESO FREE hasta 23 hs", L, "AGOTADO")], ""),
+    ([("Free, hasta 4 entradas por persona", L, V)], ""),       # no es una hora
+    ([("Early bird, ingreso hasta las 4:00 hs", "$10.000.-", V)], ""),  # es paga
+])
+def test_gratis_hasta(filas, esperado):
+    assert s._gratis_hasta(_tabla(*filas)) == esperado
+
+
+def _completar_fiesta(monkeypatch, *filas, **datos):
+    monkeypatch.setattr(s.time, "sleep", lambda _: None)
+    monkeypatch.setattr(s, "fetch_soup", lambda url: _tabla(*filas))
+    ev = Evento("A", "x", fecha=HOY, horario="23:55", categoria="Fiestas y Electrónica",
+                entradas="https://www.passline.com/eventos/a", **datos)
+    s.completar_desde_ticketeras([ev])
+    return ev
+
+
+def test_fiesta_con_precio_igual_se_lee_para_saber_si_es_gratis_hasta(monkeypatch):
+    ev = _completar_fiesta(monkeypatch, ("Free hasta las 2 am", L, V), precio="Desde $ 9.000")
+    assert (ev.gratis_hasta, ev.precio, ev.gratis) == ("Gratis hasta las 2:00", "Desde $ 9.000", False)
+
+
+def test_gratis_hasta_no_se_muestra_como_gratis_a_secas(monkeypatch):
+    ev = _completar_fiesta(monkeypatch, ("Free hasta las 3am", L, V))
+    assert (ev.gratis_hasta, ev.gratis) == ("Gratis hasta las 3:00", False)
+    assert _completar_fiesta(monkeypatch, ("Free hasta las 3am", L, V), gratis=True).gratis is False
+    assert _completar_fiesta(monkeypatch, ("Free cumpleaños", L, V)).gratis is False
+    assert _completar_fiesta(monkeypatch, ("Entrada", L, V)).gratis is True
+
+
+def test_pagina_lleva_gratis_hasta():
+    e, = s.datos_pagina([Evento("A", "x", fecha=HOY, precio="$ 1", gratis_hasta="Gratis hasta las 2:00")], 30, [], HOY)["eventos"]
+    assert e["libre"] == "Gratis hasta las 2:00"
