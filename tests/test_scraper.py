@@ -474,7 +474,8 @@ def test_turismo_expande_los_dias_de_la_semana_publicada():
 
 def test_turismo_descarta_paseos_permanentes_y_semanas_vencidas():
     diaria = "lunes,martes,miercoles,jueves,viernes,sabado,domingo"
-    assert s._parsear_turismo(turismo(categoria_actividad_filtro="Visita guiada", dias_filtro=diaria), HOY) == []
+    assert s._parsear_turismo(turismo(categoria_actividad_filtro="Evento", dias_filtro=diaria), HOY) == []
+    assert s._parsear_turismo(turismo(nombre_actividad="MALBA"), HOY) == []   # la sala misma no es un evento
     assert s._parsear_turismo(turismo(), datetime(2026, 12, 29)) == []
 
 
@@ -491,3 +492,33 @@ def test_turismo_gratis_y_sin_sala_fija():
 def test_turismo_no_marca_gratis_lo_que_se_vende_en_una_ticketera():
     a = turismo(precio_filtro="0", url_boton="https://www.laruralticket.com.ar/event/hotwheels")
     assert s._parsear_turismo(a, HOY)[0].gratis is False
+
+
+@pytest.mark.parametrize("etiquetas, titulo, esperada", [
+    ("Ferias y exposiciones Arte y cultura", "Mercados Navideños | Parque Centenario", "Ferias y Gastronomía"),
+    ("Ferias y exposiciones Arte y cultura", '"Bosques Umbral" en el Museo Moderno', "Arte y Exposiciones"),
+    ("Ferias y exposiciones", "Árbol | Casa de la Cultura", "Arte y Exposiciones"),
+    ("Arte y cultura Tecnología e innovación", "Van Gogh Inmersivo", "Arte y Exposiciones"),
+])
+def test_ferias_y_exposiciones_se_define_por_el_titulo(etiquetas, titulo, esperada):
+    assert s.normalizar_categoria(etiquetas, titulo, "buenosaires.gob.ar") == esperada
+
+
+def test_limpiar_lugar_no_corta_nombres_que_terminan_en_de_buenos_aires():
+    assert s.limpiar_lugar("Obelisco de Buenos Aires") == "Obelisco de Buenos Aires"
+    assert s.limpiar_lugar("Teatro Vorterix, Buenos Aires") == "Teatro Vorterix"
+
+
+@pytest.mark.parametrize("a, b, lugar", [
+    ('"Bosques Umbral" en el Museo Moderno', 'Exposición "Bosques Umbral"', "Museo Moderno"),
+    ("Visitas guiadas al Palacio Ceci", "Visita guiada patrimonial al Palacio Ceci", "Palacio Ceci"),
+])
+def test_dedupe_ignora_la_sala_y_las_palabras_genericas_del_titulo(a, b, lugar):
+    assert len(s.dedupe([Evento(a, "x", fecha=HOY, lugar=lugar), Evento(b, "y", fecha=HOY, lugar=lugar)])) == 1
+
+
+def test_dedupe_no_junta_eventos_distintos_en_la_misma_sala():
+    evs = [Evento("Noche en el Museo Moderno", "x", fecha=HOY, lugar="Museo Moderno"),
+           Evento('Exposición "Bosques Umbral"', "y", fecha=HOY, lugar="Museo Moderno"),
+           Evento("Exposición en el Museo Moderno", "z", fecha=HOY, lugar="Museo Moderno")]
+    assert len(s.dedupe(evs)) == 3

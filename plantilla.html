@@ -425,7 +425,7 @@ function recorrido(g) {
 }
 function dibujarVarios() {
   const visibles = GRUPOS.filter(g => g.some(pasa));
-  const corridos = visibles.filter(esCorrido);
+  const corridos = visibles.filter(esCorrido).sort((a, b) => a[0].f.localeCompare(b[0].f) || b.length - a.length);
   const salteados = visibles.filter(g => !corridos.includes(g));
   const regla = `<div class="regla"><span></span><div class="escala">${DIAS.map((d, i) => `<span class="${esFinde(d) ? 'finde' : ''}"><i>${i === 0 || num(d) === 1 ? mes(d).slice(0, 3) : sem(d)[0]}</i>${num(d)}</span>`).join('')}</div></div>`;
   const seccion = (t, p, l) => l.length ? `<div class="seccion-varios"><h2>${t}</h2><p>${p}</p><div class="recorridos" style="--cols:${DIAS.length}">${regla}${l.map(recorrido).join('')}</div></div>` : '';
@@ -452,7 +452,7 @@ function dibujarCalendario(porDia) {
         const cats = Object.keys(LINEAS).map(c => [c, l.filter(e => e.c === c).length]).filter(([, n]) => n);
         return `<button type="button" class="celda${d === hoyBA ? ' hoy' : ''}"${pos} data-ir="${d}" aria-label="${sem(d)} ${num(d)} de ${mes(d)}, ${cuantos(l.length)}">
           <span class="num">${num(d)}</span><span class="cant">${l.length} <span>${l.length === 1 ? 'evento' : 'eventos'}</span></span>
-          ${(l.length <= 2 ? l : l.filter(e => GRUPO_DE.has(e) && esCorrido(GRUPO_DE.get(e))).slice(0, 2)).map(e => `<span class="muestra" style="${color(e.c)}">${esc(e.t)}</span>`).join('')}
+          ${(l.length <= 2 ? l : l.filter(e => GRUPO_DE.has(e) && esCorrido(GRUPO_DE.get(e))).sort((a, b) => GRUPO_DE.get(b).length - GRUPO_DE.get(a).length).slice(0, 2)).map(e => `<span class="muestra" style="${color(e.c)}">${esc(e.t)}</span>`).join('')}
           <span class="mezcla">${cats.map(([c, n]) => `<i style="${color(c)};flex:${n}"></i>`).join('')}</span></button>`;
       }).join('')}</div></div>`;
   }).join('')}</div>`;

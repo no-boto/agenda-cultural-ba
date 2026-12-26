@@ -246,7 +246,7 @@ def limpiar_lugar(texto: str) -> str:
     if not texto:
         return ""
     s = re.sub(r"\s+", " ", texto).strip(" ·|-•,.;:/")
-    s = re.sub(r",?\s*(?:CABA|Capital Federal|Ciudad Autónoma de Buenos Aires|Buenos Aires|Argentina)$", "", s, flags=re.I).strip(" ·|-•,.;:/")
+    s = re.sub(r"(?<!\bde)(?<!\bde ),?\s*(?:CABA|Capital Federal|Ciudad Autónoma de Buenos Aires|Buenos Aires|Argentina)$", "", s, flags=re.I).strip(" ·|-•,.;:/")
     # Si solo contiene signos de puntuación o tiene menos de 2 letras/números, descartar
     if len(re.sub(r"[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]", "", s)) < 2:
         return ""
@@ -285,7 +285,7 @@ CATEGORIAS_PALABRAS: list[tuple[str, tuple[str, ...]]] = [
     )),
     ("Arte y Exposiciones", (
         "muestra", "exposicion*", "museo", "galeria", "fotogaleria", "arte", "fotografia",
-        "pintura", "escultura", "instalacion*",
+        "pintura", "escultura", "instalacion*", "inmersiv*",
     )),
 ]
 
@@ -311,6 +311,11 @@ def _categoria_por_palabras(texto: str) -> str:
 
 def normalizar_categoria(raw_cat: str = "", titulo: str = "", fuente: str = "") -> str:
     """Unifica categorías heterogéneas: manda la etiqueta de la web, luego el título y por último la fuente."""
+    # El GCBA junta dos categorías en una etiqueta: es feria solo si lo dice el título
+    if "ferias y exposiciones" in raw_cat.lower():
+        if "celebra" in titulo.lower():   # "BA Celebra Italia": ferias de colectividades
+            return "Ferias y Gastronomía"
+        return _categoria_por_palabras(titulo) or "Arte y Exposiciones"
     return (
         _categoria_por_palabras(raw_cat)
         or _categoria_por_palabras(titulo)
@@ -833,8 +838,8 @@ def _parsear_turismo(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
         nombres = campo.get("dias_filtro", "").split(",")
         dias_semana = {_DIAS_SEMANA.index(n) for n in nombres if n in _DIAS_SEMANA}
         tipo = campo.get("categoria_actividad_filtro", "")
-        # Deportes y paseos que están siempre (bus turístico, visitas de todos los días): no son agenda
-        if tipo == "Deporte" or (tipo == "Visita guiada" and len(dias_semana) == 7):
+        # Deportes y paseos que están siempre (miradores, bus turístico): no son agenda
+        if tipo == "Deporte" or len(dias_semana) == 7:
             continue
         titulo = campo.get("nombre_actividad", "")[:130]
         try:
@@ -848,6 +853,8 @@ def _parsear_turismo(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
             punto = None, None
         if "distintos puntos" in lugar.lower():
             punto = None, None
+        if _sin_acentos(titulo) == _sin_acentos(lugar):   # un museo en general, no un evento
+            continue
         dia = max(hoy, inicio, fin - timedelta(days=6))
         while titulo and dia <= fin:
             if dia.weekday() in dias_semana:
@@ -1149,6 +1156,15 @@ def _fusionar(destino: Evento, otro: Evento) -> None:
     destino.gratis = destino.gratis or otro.gratis
 
 
+_GENERICAS = set("a al con de del el en exposicion la las lo los muestra para por un una y".split())
+
+
+def _palabras_distintivas(e: Evento) -> set[str]:
+    """Palabras del título (sin plural) que no son la sala ni relleno."""
+    titulo, lugar = ({p.rstrip("s") for p in re.findall(r"[a-z0-9]+", _sin_acentos(x))} for x in (e.titulo, e.lugar))
+    return titulo - lugar - {g.rstrip("s") for g in _GENERICAS}
+
+
 def _es_el_mismo(a: Evento, b: Evento) -> bool:
     """Mismo día y mismo título; o, entre webs distintas, las palabras de uno contenidas en el otro y la misma sala."""
     if a.fecha != b.fecha:
@@ -1158,8 +1174,8 @@ def _es_el_mismo(a: Evento, b: Evento) -> bool:
         return True
     if a.fuente == b.fuente or min(len(ta), len(tb)) < 5:
         return False
-    palabras_a, palabras_b = (set(re.findall(r"[a-z0-9]+", _sin_acentos(e.titulo))) for e in (a, b))
-    if not (palabras_a <= palabras_b or palabras_b <= palabras_a):
+    palabras_a, palabras_b = _palabras_distintivas(a), _palabras_distintivas(b)
+    if not palabras_a or not palabras_b or not (palabras_a <= palabras_b or palabras_b <= palabras_a):
         return False
     return bool(a.lugar and b.lugar) and (_contiene_nombre(a.lugar, b.lugar) or _contiene_nombre(b.lugar, a.lugar))
 
