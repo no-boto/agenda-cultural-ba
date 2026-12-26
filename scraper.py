@@ -7,6 +7,7 @@ que los muestra por día, en línea de tiempo, en calendario y en mapa.
 
 import os
 import re
+import html
 import json
 import time
 import argparse
@@ -245,7 +246,7 @@ def limpiar_lugar(texto: str) -> str:
     if not texto:
         return ""
     s = re.sub(r"\s+", " ", texto).strip(" ·|-•,.;:/")
-    s = re.sub(r",?\s*(?:CABA|Capital Federal|Ciudad Autónoma de Buenos Aires|Buenos Aires|Argentina)$", "", s, flags=re.I).strip(" ·|-•,.;:/")
+    s = re.sub(r"(?<!\bde)(?<!\bde ),?\s*(?:CABA|Capital Federal|Ciudad Autónoma de Buenos Aires|Buenos Aires|Argentina)$", "", s, flags=re.I).strip(" ·|-•,.;:/")
     # Si solo contiene signos de puntuación o tiene menos de 2 letras/números, descartar
     if len(re.sub(r"[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]", "", s)) < 2:
         return ""
@@ -284,7 +285,7 @@ CATEGORIAS_PALABRAS: list[tuple[str, tuple[str, ...]]] = [
     )),
     ("Arte y Exposiciones", (
         "muestra", "exposicion*", "museo", "galeria", "fotogaleria", "arte", "fotografia",
-        "pintura", "escultura", "instalacion*",
+        "pintura", "escultura", "instalacion*", "inmersiv*",
     )),
 ]
 
@@ -310,6 +311,11 @@ def _categoria_por_palabras(texto: str) -> str:
 
 def normalizar_categoria(raw_cat: str = "", titulo: str = "", fuente: str = "") -> str:
     """Unifica categorías heterogéneas: manda la etiqueta de la web, luego el título y por último la fuente."""
+    # El GCBA junta dos categorías en una etiqueta: es feria solo si lo dice el título
+    if "ferias y exposiciones" in raw_cat.lower():
+        if "celebra" in titulo.lower():   # "BA Celebra Italia": ferias de colectividades
+            return "Ferias y Gastronomía"
+        return _categoria_por_palabras(titulo) or "Arte y Exposiciones"
     return (
         _categoria_por_palabras(raw_cat)
         or _categoria_por_palabras(titulo)
@@ -693,116 +699,187 @@ def fetch_quepasaen() -> list[Evento]:
     return eventos
 
 
-def fetch_gcba(paginas: int = 3) -> list[Evento]:
-    """Scrapea agenda oficial del GCBA con soporte para rangos de fecha."""
-    urls_base = [
-        "https://buenosaires.gob.ar/eventos-etiquetas/80",
-        "https://buenosaires.gob.ar/cultura/agenda",
-    ]
-    eventos = []
-    hoy = ahora_ba()
+# Secciones vigentes de la agenda de la Ciudad (ferias, cine, teatro, muestras, planetario, FIBA...)
+SECCIONES_GCBA = range(74, 89)
+PAUSA_GCBA = 0.3
 
-    for base in urls_base:
+
+def _puede_estar_vigente(fechas: str, hoy: datetime, dias: int) -> bool:
+    """Descarta por la tarjeta lo que seguro ya pasó; 'y más' esconde fechas que solo muestra la ficha."""
+    if "y más" in fechas:
+        return True
+    hoy = hoy.replace(hour=0, minute=0, second=0, microsecond=0)
+    fecha = _primer_dia_de_texto_fecha(fechas, hoy, relativas=False)
+    return bool(fecha) and hoy <= fecha <= hoy + timedelta(days=dias)
+
+
+def _parsear_ficha_linda(html_ficha: str, etiquetas: str, url: str) -> list[Evento]:
+    """Ficha de linda.buenosaires.gob.ar: lista todas las fechas que faltan, con año y hora."""
+    # Los datos vienen como JSON escapado dentro de los <script>
+    datos = html_ficha.replace('\\"', '"')
+    horas: dict[datetime, str] = {}
+    for fecha, hora in re.findall(
+            r'"children":"(\d\d/\d\d/\d{4})".{0,260}?"children":\["(\d\d:\d\d)"', datos, re.S):
+        dia = datetime.strptime(fecha, "%d/%m/%Y")
+        horas[dia] = min(hora, horas.get(dia, hora))
+
+    soup = BeautifulSoup(html_ficha, "html.parser")
+    if not horas or not soup.h1:
+        return []
+    titulo = re.sub(r"\s+", " ", soup.h1.get_text(" ", strip=True))
+    textos = [t for t in soup.stripped_strings]
+    lugar = direccion = ""
+    if "Ubicación" in textos:
+        siguientes = textos[textos.index("Ubicación") + 1:][:2]
+        lugar, direccion = (siguientes + ["", ""])[:2]
+        if direccion == "Agregar a Favoritos":
+            direccion = ""
+    barrio = re.search(r'"barrioActual":"([^"]*)"', datos)
+    punto = re.search(r'"latitud":(-?[\d.]+),"longitud":(-?[\d.]+)', datos)
+
+    return [Evento(
+        titulo=titulo[:130],
+        fuente="buenosaires.gob.ar",
+        categoria=normalizar_categoria(etiquetas, titulo, "buenosaires.gob.ar"),
+        fecha=dia,
+        horario=horas[dia],
+        lugar=limpiar_lugar(lugar),
+        direccion=direccion,
+        barrio=barrio.group(1) if barrio else "",
+        gratis="Libre y gratuita" in textos,
+        lat=float(punto.group(1)) if punto else None,
+        lng=float(punto.group(2)) if punto else None,
+        url=url,
+    ) for dia in sorted(horas)]
+
+
+def fetch_gcba(dias: int, paginas: int = 3) -> list[Evento]:
+    """Agenda oficial de la Ciudad: las secciones dan las tarjetas y cada ficha, todas sus fechas."""
+    hoy = ahora_ba()
+    tarjetas: dict[str, str] = {}
+    for seccion in SECCIONES_GCBA:
         for pagina in range(paginas):
-            url = base if pagina == 0 else f"{base}?page={pagina}"
+            time.sleep(PAUSA_GCBA)
             try:
-                soup = fetch_soup(url)
-            except Exception:
+                soup = fetch_soup(f"https://buenosaires.gob.ar/eventos-etiquetas/{seccion}?page={pagina}")
+            except requests.RequestException:
+                break
+            nodos = [n for n in soup.select(".card-body") if n.select_one("a.card-title-link[href]")]
+            for nodo in nodos:
+                if _puede_estar_vigente(_texto_de(nodo, ".calendar-today"), hoy, dias):
+                    href = nodo.select_one("a.card-title-link")["href"]
+                    tarjetas[href] = " ".join(b.get_text(strip=True) for b in nodo.select(".badge"))
+            if len(nodos) < 9:
                 break
 
-            enlaces = soup.select("h3 a[href], .card a[href], .views-row a[href], a[href*='/descubrir/'], a[href*='/eventos/']")
-            for enlace in enlaces:
-                titulo = re.sub(r"\s+", " ", enlace.get_text(" ", strip=True)).strip()
-                href = enlace.get("href", "")
-                if not titulo or len(titulo) < 4 or not href:
-                    continue
-                if any(skip in href for skip in ("/eventos-etiquetas/", "javascript:", "#")):
-                    continue
+    eventos, fallas, primer_error = [], 0, None
+    for href, etiquetas in tarjetas.items():
+        time.sleep(PAUSA_GCBA)
+        url = requests.compat.urljoin("https://buenosaires.gob.ar", href)
+        try:
+            eventos += _parsear_ficha_linda(str(fetch_soup(url)), etiquetas, url)
+        except requests.RequestException as exc:
+            fallas += 1
+            primer_error = primer_error or exc
+    print(f"[info] gcba: {len(tarjetas)} fichas, {fallas} sin leer" + (f" ({primer_error})" if fallas else ""))
+    return eventos
 
-                bloque = enlace.find_parent(["article", "div", "li"]) or enlace.parent
-                for _ in range(2):
-                    if bloque and bloque.parent and len(bloque.get_text(strip=True)) < 40:
-                        bloque = bloque.parent
 
-                texto_bloque = bloque.get_text(" | ", strip=True) if bloque else titulo
-                fecha = _primer_dia_de_texto_fecha(texto_bloque, hoy)
-                horario = _extraer_horario(texto_bloque)
-                precio, gratis = _extraer_precio(texto_bloque)
+_DIAS_SEMANA = ("lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo")
 
-                lugar = ""
-                for seg in texto_bloque.split("|"):
-                    seg_s = seg.strip()
-                    if seg_s != titulo and any(k in seg_s.lower() for k in ("centro cultural", "teatro", "museo", "usina", "planetario", "parque", "anfiteatro", "av.", "calle")):
-                        lugar = limpiar_lugar(seg_s)
-                        break
 
+def _horario_del_dia(texto: str, dia: datetime) -> str:
+    """Hora de inicio para ese día en textos como 'Sábado, 20 h. Domingo, 17 h.'; vacío si no lo menciona."""
+    un_dia = r"\b(" + "|".join(_DIAS_SEMANA) + r")s?\b"
+    del_dia_habitual = ""
+    for tramo in re.split(r"\.\s+", _sin_acentos(texto)):
+        nombrados = [_DIAS_SEMANA.index(n) for n in re.findall(un_dia, tramo)]
+        fechas = [int(n) for _, n in re.findall(un_dia + r" (\d{1,2})\b", tramo)]
+        # Sin las fechas ("domingo 27"), el primer número es la hora de inicio
+        sin_fechas = re.sub(un_dia + r" \d{1,2}\b", "", tramo)
+        hora = re.search(r"\b([01]?\d|2[0-3])(?:[:.]([0-5]\d))?\b", sin_fechas)
+        if not hora or not re.search(r"\d ?h", sin_fechas):
+            continue
+        inicio = f"{int(hora[1]):02d}:{hora[2] or '00'}"
+        if fechas:
+            if dia.day in fechas:
+                return inicio
+            continue
+        dias = set(nombrados)
+        if re.search(un_dia + " a " + un_dia, tramo):
+            desde, hasta = nombrados[:2]
+            dias |= {(desde + n) % 7 for n in range((hasta - desde) % 7 + 1)}
+        if "fines de semana" in tramo:
+            dias |= {5, 6}
+        if "todos los dias" in tramo:
+            dias = set(range(7))
+        if dia.weekday() in dias:
+            del_dia_habitual = del_dia_habitual or inicio
+    return del_dia_habitual
+
+
+def _parsear_turismo(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
+    """'Qué hacer esta semana': la agenda viene como JSON y vale hasta el domingo que anuncia el título."""
+    hoy = hoy.replace(hour=0, minute=0, second=0, microsecond=0)
+    guion = next((t.get_text() for t in soup.select("script") if '"nombre_actividad"' in t.get_text()), "")
+    semana = re.search(r"Desde el .{3,40}? al (?:\w+ )?(\d{1,2}) de (" + "|".join(MESES) + r")\b",
+                       soup.get_text(" ", strip=True), re.I)
+    if not guion or not semana:
+        return []
+    actividades, _ = json.JSONDecoder(strict=False).raw_decode(guion[guion.index("[{"):])
+    mes = MESES[semana.group(2).lower()]
+    # El año no figura: es el que deja el domingo más cerca de hoy
+    fin = min((datetime(a, mes, int(semana.group(1))) for a in (hoy.year - 1, hoy.year, hoy.year + 1)),
+              key=lambda d: abs(d - hoy))
+
+    eventos = []
+    for a in actividades:
+        campo = {k: re.sub(r"\s+", " ", html.unescape(str(v or ""))).strip() for k, v in a.items()}
+        nombres = campo.get("dias_filtro", "").split(",")
+        dias_semana = {_DIAS_SEMANA.index(n) for n in nombres if n in _DIAS_SEMANA}
+        tipo = campo.get("categoria_actividad_filtro", "")
+        # Deportes y paseos que están siempre (miradores, bus turístico): no son agenda
+        if tipo == "Deporte" or len(dias_semana) == 7:
+            continue
+        titulo = campo.get("nombre_actividad", "")[:130]
+        try:
+            inicio = datetime.strptime(campo.get("fecha_inicio", ""), "%Y-%m-%d")
+        except ValueError:
+            inicio = hoy
+        lugar = limpiar_lugar(campo.get("proveedor", ""))
+        try:
+            punto = float(campo["latitud"]), float(campo["longitud"])
+        except (KeyError, ValueError):
+            punto = None, None
+        if "distintos puntos" in lugar.lower():
+            punto = None, None
+        if _sin_acentos(titulo) == _sin_acentos(lugar):   # un museo en general, no un evento
+            continue
+        dia = max(hoy, inicio, fin - timedelta(days=6))
+        while titulo and dia <= fin:
+            if dia.weekday() in dias_semana:
                 eventos.append(Evento(
-                    titulo=titulo[:130],
-                    fuente="buenosaires.gob.ar",
-                    categoria=normalizar_categoria(texto_bloque.split(titulo)[0], titulo, "buenosaires.gob.ar"),
-                    fecha_texto=" | ".join(re.findall(r"[^|]*\d\s+de\s+(?:" + "|".join(MESES) + r")\b[^|]*", texto_bloque)).strip(),
-                    fecha=fecha,
-                    horario=horario,
+                    titulo=titulo,
+                    fuente="turismo.buenosaires.gob.ar",
+                    categoria="Cultura y Paseos" if tipo == "Visita guiada"
+                    else normalizar_categoria(tipo.replace("Artes visuales", "Muestra"), titulo),
+                    fecha=dia,
+                    horario=_horario_del_dia(campo.get("dias_horarios", ""), dia),
                     lugar=lugar,
-                    precio=precio,
-                    gratis=gratis,
-                    url=href if href.startswith("http") else f"https://buenosaires.gob.ar{href}",
+                    direccion=campo.get("calle_altura", ""),
+                    barrio=campo.get("barrio", ""),
+                    # La web marca como gratis algunas propuestas que se venden en ticketeras
+                    gratis=campo.get("precio_filtro") == "0"
+                    and not re.search(r"ticket|passline|entradas", campo.get("url_boton", "")),
+                    lat=punto[0], lng=punto[1],
+                    url=campo.get("url_boton", ""),
                 ))
+            dia += timedelta(days=1)
     return eventos
 
 
 def fetch_turismo_semana() -> list[Evento]:
-    """Scrapea agenda semanal y findexxl del Ente de Turismo GCBA."""
-    urls = [
-        "https://turismo.buenosaires.gob.ar/es/node/72732",
-        "https://turismo.buenosaires.gob.ar/es/findexxl/BuenosAiresCultural",
-    ]
-    hoy = ahora_ba()
-    eventos = []
-
-    for url in urls:
-        try:
-            soup = fetch_soup(url)
-        except Exception:
-            continue
-
-        for bloque in soup.select("div, article, section"):
-            texto = bloque.get_text(" | ", strip=True)
-            if "Cuándo?" not in texto and "¿Cuándo?" not in texto:
-                continue
-            titulo_tag = bloque.find(["h2", "h3", "h4", "strong"])
-            if not titulo_tag:
-                continue
-
-            titulo = re.sub(r"\s+", " ", titulo_tag.get_text(" ", strip=True)).strip()[:130]
-            if len(titulo) < 4:
-                continue
-
-            m_cuando = re.search(r"¿?Cuándo\?\s*([^|]+)", texto)
-            m_donde = re.search(r"¿?Dónde\?\s*([^|]+)", texto)
-            cuando_txt = m_cuando.group(1).strip() if m_cuando else ""
-            donde_txt = limpiar_lugar(m_donde.group(1)) if m_donde else ""
-
-            link_tag = bloque.find("a", href=True)
-            href = link_tag["href"] if link_tag else url
-            if href and not href.startswith("http"):
-                href = f"https://turismo.buenosaires.gob.ar{href}"
-
-            precio, gratis = _extraer_precio(texto)
-
-            eventos.append(Evento(
-                titulo=titulo,
-                fuente="turismo.buenosaires.gob.ar",
-                categoria=normalizar_categoria(texto[:150], titulo, "turismo.buenosaires.gob.ar"),
-                fecha_texto=cuando_txt,
-                fecha=_primer_dia_de_texto_fecha(cuando_txt, hoy) if cuando_txt else None,
-                horario=_extraer_horario(cuando_txt) or _extraer_horario(texto),
-                lugar=donde_txt,
-                precio=precio,
-                gratis=gratis,
-                url=href or url,
-            ))
-    return eventos
+    return _parsear_turismo(fetch_soup("https://turismo.buenosaires.gob.ar/es/article/que-hacer-esta-semana"), ahora_ba())
 
 
 def _parsear_bombo(soup: BeautifulSoup) -> list[Evento]:
@@ -1079,6 +1156,15 @@ def _fusionar(destino: Evento, otro: Evento) -> None:
     destino.gratis = destino.gratis or otro.gratis
 
 
+_GENERICAS = set("a al con de del el en exposicion la las lo los muestra para por un una y".split())
+
+
+def _palabras_distintivas(e: Evento) -> set[str]:
+    """Palabras del título (sin plural) que no son la sala ni relleno."""
+    titulo, lugar = ({p.rstrip("s") for p in re.findall(r"[a-z0-9]+", _sin_acentos(x))} for x in (e.titulo, e.lugar))
+    return titulo - lugar - {g.rstrip("s") for g in _GENERICAS}
+
+
 def _es_el_mismo(a: Evento, b: Evento) -> bool:
     """Mismo día y mismo título; o, entre webs distintas, las palabras de uno contenidas en el otro y la misma sala."""
     if a.fecha != b.fecha:
@@ -1088,8 +1174,8 @@ def _es_el_mismo(a: Evento, b: Evento) -> bool:
         return True
     if a.fuente == b.fuente or min(len(ta), len(tb)) < 5:
         return False
-    palabras_a, palabras_b = (set(re.findall(r"[a-z0-9]+", _sin_acentos(e.titulo))) for e in (a, b))
-    if not (palabras_a <= palabras_b or palabras_b <= palabras_a):
+    palabras_a, palabras_b = _palabras_distintivas(a), _palabras_distintivas(b)
+    if not palabras_a or not palabras_b or not (palabras_a <= palabras_b or palabras_b <= palabras_a):
         return False
     return bool(a.lugar and b.lugar) and (_contiene_nombre(a.lugar, b.lugar) or _contiene_nombre(b.lugar, a.lugar))
 
@@ -1184,6 +1270,30 @@ MAX_OBRAS = 120
 MIN_EVENTOS = 50
 
 
+def recolectar(fuentes) -> list[Evento]:
+    """Lee cada fuente y, al final, reintenta una vez las que fallaron o vinieron vacías."""
+    eventos = []
+    pendientes = list(fuentes)
+    for ultimo_intento in (False, True):
+        fallidas = []
+        for nombre, leer in pendientes:
+            try:
+                nuevos, error = leer(), "0 eventos"
+            except Exception as exc:
+                nuevos, error = [], exc
+            if nuevos:
+                eventos += nuevos
+                print(f"[ok] {nombre}: {len(nuevos)} eventos")
+            elif ultimo_intento:
+                print(f"[aviso] {nombre}: {error}")
+            else:
+                fallidas.append((nombre, leer))
+        pendientes = fallidas
+        if pendientes and not ultimo_intento:
+            time.sleep(30)
+    return eventos
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dias", type=int, default=30)
@@ -1195,21 +1305,14 @@ def main():
         ("limones", fetch_limones),
         ("bombo", fetch_bombo),
         ("quepasaen", fetch_quepasaen),
-        ("gcba", lambda: fetch_gcba(paginas=2)),
+        ("gcba", lambda: fetch_gcba(args.dias)),
         ("turismo", fetch_turismo_semana),
         ("complejo_teatral", fetch_complejo_teatral),
         ("recoleta", fetch_recoleta),
         ("palacio_libertad", fetch_palacio_libertad),
     ]
 
-    eventos = []
-    for nombre, fn in fuentes:
-        try:
-            nuevos = fn()
-            eventos += nuevos
-            print(f"[ok] {nombre}: {len(nuevos)} eventos")
-        except Exception as e:
-            print(f"[aviso] {nombre} falló, se omite esa fuente: {e}")
+    eventos = recolectar(fuentes)
 
     ahora = ahora_ba()
     eventos = dedupe(expandir_fechas(eventos, ahora, args.dias))
