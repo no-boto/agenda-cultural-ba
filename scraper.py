@@ -1280,7 +1280,7 @@ def _evento_para_pagina(e: Evento) -> dict:
         "p": "" if e.gratis else e.precio,
         "gratis": e.gratis,
         "pago": e.pago and not (e.gratis or e.precio),
-        "e": "" if e.gratis or e.precio else _url_segura(e.entradas),
+        "e": "" if e.horario and (e.gratis or e.precio) else _url_segura(e.entradas),
         "u": _url_segura(e.url),
         "w": e.fuente,
         "la": e.lat,

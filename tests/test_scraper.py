@@ -634,7 +634,14 @@ def test_ficha_linda_distingue_entrada_paga():
 
 def test_pagina_lleva_entrada_paga_y_ticketera_solo_si_falta_el_precio():
     evs = [Evento("A", "x", fecha=HOY, pago=True, entradas="https://t/a"),
-           Evento("B", "x", fecha=HOY, precio="$ 1", pago=True, entradas="https://t/b")]
-    a, b = s.datos_pagina(evs, 30, [], HOY)["eventos"]
+           Evento("B", "x", fecha=HOY, precio="$ 1", horario="20:00", pago=True, entradas="https://t/b")]
+    a, b = sorted(s.datos_pagina(evs, 30, [], HOY)["eventos"], key=lambda e: e["t"])
     assert (a["pago"], a["e"]) == (True, "https://t/a")
     assert "pago" not in b and "e" not in b
+
+
+def test_pagina_lleva_la_ticketera_si_falta_la_hora_aunque_haya_precio():
+    evs = [Evento("A", "x", fecha=HOY, precio="$ 1", entradas="https://t/a"),
+           Evento("B", "x", fecha=HOY, precio="$ 1", horario="20:00", entradas="https://t/b")]
+    a, b = sorted(s.datos_pagina(evs, 30, [], HOY)["eventos"], key=lambda e: e["t"])
+    assert a["e"] == "https://t/a" and "e" not in b

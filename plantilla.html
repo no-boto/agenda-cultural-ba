@@ -105,6 +105,10 @@
   .lista { list-style: none; margin: 0; padding: 0; }
   .fila { display: grid; grid-template-columns: 52px 26px minmax(0, 1fr) auto; gap: 2px 14px; padding: 13px 0; border-top: 1px solid var(--linea); align-items: start; }
   .fila .hora { font-weight: 700; font-variant-numeric: tabular-nums; line-height: 26px; }
+  .fila .hora.falta { font-weight: 400; font-size: .82rem; line-height: 1.25; color: var(--suave); padding-top: 3px; }
+  .nota-hora { margin: 10px 0 2px; color: var(--suave); font-size: .92rem; max-width: 65ch; }
+  .ver-hora { display: inline-block; margin-top: 4px; font-size: .9rem; color: var(--suave); text-underline-offset: 3px; }
+  .ver-hora:hover { color: var(--tinta); }
   .titulo { font-weight: 600; font-size: 1.06rem; line-height: 1.3; text-decoration: none; overflow-wrap: anywhere; }
   a.titulo:hover { text-decoration: underline; text-decoration-color: var(--c); text-decoration-thickness: 3px; text-underline-offset: 4px; }
   .lugar { color: var(--suave); font-size: .92rem; overflow-wrap: anywhere; }
@@ -328,9 +332,10 @@ const FRANJAS = [['Madrugada', h => h < '06:00'], ['Mañana', h => h < '12:00'],
 function fila(e) {
   const otras = (GRUPO_DE.get(e) || []).filter(o => o.f !== e.f).map(o => o.f).filter((f, i, a) => a.indexOf(f) === i);
   return `<li class="fila" data-i="${e.i}">
-    <span class="hora">${esc(e.h || '')}</span>${insignia(e.c)}
+    ${e.h ? `<span class="hora">${esc(e.h)}</span>` : '<span class="hora falta">Sin hora</span>'}${insignia(e.c)}
     <div>${enlace(e)}
       <div class="lugar">${e.la !== undefined ? `<button type="button" data-ubicar="${e.i}" aria-label="Ver ${esc(e.l || e.t)} en el mapa">${esc(e.l || 'Ver en el mapa')}</button>` : esc(e.l)}${e.d ? ` <span>${esc(e.d)}</span>` : ''}</div>
+      ${!e.h && (e.e || e.u) ? `<a class="ver-hora" href="${esc(e.e || e.u)}" target="_blank" rel="noopener" aria-label="Consultar la hora de ${esc(e.t)}">Consultar la hora</a>` : ''}
       ${otras.length ? `<button type="button" class="otras" data-grupo="${e.g}">También ${esc(resumenFechas(otras, 3))}</button>` : ''}
     </div>
     <span class="precio">${precio(e)}</span></li>`;
@@ -356,9 +361,9 @@ function dibujarDia(eventos) {
   const conHora = eventos.filter(e => e.h), sinHora = eventos.filter(e => !e.h);
   const bloques = FRANJAS.map(([n]) => [n, []]);
   conHora.forEach(e => bloques[FRANJAS.findIndex(([, f]) => f(e.h))][1].push(e));
-  bloques.push(['Sin horario publicado', sinHora]);
+  bloques.push(['Hora a confirmar', sinHora]);
   $('lista-dia').innerHTML = eventos.length
-    ? bloques.filter(([, l]) => l.length).map(([n, l]) => `<h3>${n}</h3><ul class="lista">${l.map(fila).join('')}</ul>`).join('')
+    ? bloques.filter(([, l]) => l.length).map(([n, l]) => `<h3>${n}</h3>${l === sinHora ? `<p class="nota-hora">${l.length === 1 ? 'Es' : 'Son'} este día, pero la fuente no publicó a qué hora. Consultala antes de ir.</p>` : ''}<ul class="lista">${l.map(fila).join('')}</ul>`).join('')
     : sinResultados('este día');
   dibujarMapa(eventos);
 }
@@ -383,7 +388,7 @@ function dibujarMapa(eventos) {
     const e = lista[0], unica = lista.every(x => x.c === e.c), t = lista.length > 1 ? 30 : 24;
     const icono = L.divIcon({ className: '', iconSize: [t, t], html: `<div class="pin" style="width:${t}px;height:${t}px;${unica ? color(e.c) : '--c:#0d1b36;--ct:#fff'}">${lista.length > 1 ? lista.length : LINEAS[e.c][0]}</div>` });
     const pin = L.marker([e.la, e.lo], { icon: icono, title: e.l || e.t }).bindPopup(
-      `<strong>${esc(e.l || 'Buenos Aires')}</strong>${e.aprox ? '<br>Ubicación aproximada: centro del barrio' : ''}<ul>${lista.map(x => `<li>${x.h ? `${esc(x.h)} ` : ''}${x.u ? `<a href="${esc(x.u)}" target="_blank" rel="noopener noreferrer">${esc(x.t)}</a>` : esc(x.t)}</li>`).join('')}</ul>`, { maxWidth: 270 });
+      `<strong>${esc(e.l || 'Buenos Aires')}</strong>${e.aprox ? '<br>Ubicación aproximada: centro del barrio' : ''}<ul>${lista.map(x => `<li>${x.h ? `${esc(x.h)} ` : ''}${x.u ? `<a href="${esc(x.u)}" target="_blank" rel="noopener noreferrer">${esc(x.t)}</a>` : esc(x.t)}${x.h ? '' : ' (hora a confirmar)'}</li>`).join('')}</ul>`, { maxWidth: 270 });
     pin.addTo(capa); puntos.push([e.la, e.lo]);
     lista.forEach(x => pines.set(x.i, pin));
   });
