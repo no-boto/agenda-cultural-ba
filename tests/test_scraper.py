@@ -369,7 +369,7 @@ def test_limpiar_lugar_quita_separadores_sueltos():
 
 # --- Recolección -----------------------------------------------------------
 
-def test_recolectar_reintenta_fuentes_vacias_o_caidas(monkeypatch, capsys):
+def test_recolectar_reintenta_fuentes_vacias_o_caidas(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(s.time, "sleep", lambda _: None)
     ev = Evento("Show", "x")
     respuestas = {"vacia": [[], [ev]], "caida": [s.requests.ConnectionError("corte"), [ev]], "muerta": [[], []]}
@@ -382,8 +382,44 @@ def test_recolectar_reintenta_fuentes_vacias_o_caidas(monkeypatch, capsys):
             return r
         return nombre, leer
 
-    assert s.recolectar([fuente(n) for n in ("vacia", "caida", "muerta")]) == [ev, ev]
+    assert s.recolectar([fuente(n) for n in ("vacia", "caida", "muerta")], tmp_path / "c.json") == [ev, ev]
     assert "[aviso] muerta: 0 eventos" in capsys.readouterr().out
+
+
+def _corrida(monkeypatch, cache, ahora, leer):
+    monkeypatch.setattr(s.time, "sleep", lambda _: None)
+    monkeypatch.setattr(s, "ahora_ba", lambda: ahora)
+    return s.recolectar([("teatral", leer)], cache)
+
+
+def test_recolectar_usa_la_ultima_lectura_buena_hasta_7_dias(monkeypatch, tmp_path, capsys):
+    cache = tmp_path / "fuentes.json"
+    ev = Evento("Godot", "x", fecha_texto="Jueves a sábados", fecha=HOY, lat=-34.6)
+
+    def falla():
+        raise s.requests.ConnectionError("corte")
+
+    assert _corrida(monkeypatch, cache, HOY, lambda: [ev]) == [ev]
+    # Las lecturas guardadas no renuevan su propia antigüedad
+    for dia in (HOY + s.timedelta(days=3), HOY + s.timedelta(days=7)):
+        assert _corrida(monkeypatch, cache, dia, lambda: []) == [ev]
+        assert _corrida(monkeypatch, cache, dia, falla) == [ev]
+    assert "se usan 1 eventos leídos el 26/12" in capsys.readouterr().out
+    assert _corrida(monkeypatch, cache, HOY + s.timedelta(days=8), falla) == []
+
+
+def test_recolectar_tolera_un_guardado_danado(monkeypatch, tmp_path):
+    cache = tmp_path / "fuentes.json"
+    cache.write_text('{"teatral": {"leido": "ayer"')
+    assert _corrida(monkeypatch, cache, HOY, lambda: []) == []
+    cache.write_text('{"teatral": {"leido": "2026-12-26T00:00:00", "eventos": [{"campo_viejo": 1}]}}')
+    assert _corrida(monkeypatch, cache, HOY, lambda: []) == []
+
+
+def test_complejo_teatral_vacio_explica_que_recibio(monkeypatch):
+    monkeypatch.setattr(s, "fetch_soup", lambda url: sopa("<title>Agenda</title><h2>Godot</h2>"))
+    with pytest.raises(ValueError, match="1 h2, 0 fechas"):
+        s.fetch_complejo_teatral()
 
 
 # --- Portal de la Ciudad (Linda) y turismo ---------------------------------
@@ -509,3 +545,36 @@ def test_dedupe_no_junta_eventos_distintos_en_la_misma_sala():
            Evento('Exposición "Bosques Umbral"', "y", fecha=HOY, lugar="Museo Moderno"),
            Evento("Exposición en el Museo Moderno", "z", fecha=HOY, lugar="Museo Moderno")]
     assert len(s.dedupe(evs)) == 3
+
+
+# --- Ubicaciones que no son un punto de la ciudad --------------------------
+
+@pytest.mark.parametrize("lugar, direccion", [
+    ("Distintos puntos", "Ciudad de Buenos Aires"), ("Varios lugares", ""),
+    ("Lugar a confirmar", ""), ("Diversas sedes", "Ciudad de Buenos Aires"),
+])
+def test_sin_sala_fija_no_lleva_pin(monkeypatch, tmp_path, lugar, direccion):
+    monkeypatch.setattr(s, "_consultar_nominatim", lambda c: pytest.fail(f"no debería buscar {c}"))
+    con_punto = Evento("A", "x", lugar=lugar, direccion=direccion, lat=-34.6, lng=-58.4)
+    sin_punto = Evento("B", "x", lugar=lugar, direccion=direccion)
+    s.geocodificar_eventos([con_punto, sin_punto], str(tmp_path / "geo.json"))
+    assert con_punto.lat is None and sin_punto.lat is None
+
+
+def test_sala_sin_nombre_exacto_usa_el_barrio(monkeypatch, tmp_path):
+    monkeypatch.setattr(s, "_consultar_nominatim", lambda c: pytest.fail(f"no debería buscar {c}"))
+    ev = Evento("A", "x", lugar="Secret Location, Zona Microcentro")
+    s.geocodificar_eventos([ev], str(tmp_path / "geo.json"))
+    assert ev.lat is not None and ev.ubicacion_aprox
+
+
+@pytest.mark.parametrize("titulo, lugar, fuera", [
+    ("Show", "📍 Vorterix — MAR del Plata", True),
+    ("La Magica en Rio de Janeiro (Brasil)", "Villa Gavea", True),
+    ("Fiesta", "Pinamar Beach Club", True),
+    ("Show", "Teatro Vorterix", False),
+    ("Festival Brasil", "Río de Janeiro 500", False),       # calle de Caballito
+    ("Recuerdos de Mar del Plata", "Teatro Astros", False),  # el título no dice que sea allá
+])
+def test_es_fuera_de_la_ciudad(titulo, lugar, fuera):
+    assert s._es_fuera_de_la_ciudad(Evento(titulo, "x", lugar=lugar)) is fuera

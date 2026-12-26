@@ -27,6 +27,12 @@ jobs:
           path: geocode_cache.json
           key: geocode-${{ github.run_id }}
           restore-keys: geocode-
+      - name: Recuperar la última lectura buena de cada fuente
+        uses: actions/cache@v4
+        with:
+          path: fuentes_cache.json
+          key: fuentes-${{ github.run_id }}
+          restore-keys: fuentes-
       - run: python -u scraper.py
       - run: mkdir sitio && cp index.html reporte.html eventos.json sitio/
       - uses: peaceiris/actions-gh-pages@v3

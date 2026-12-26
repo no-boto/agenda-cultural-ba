@@ -930,7 +930,12 @@ def _parsear_complejo_teatral(soup: BeautifulSoup, hoy: datetime) -> list[Evento
 
 def fetch_complejo_teatral() -> list[Evento]:
     """Agenda oficial del Complejo Teatral de Buenos Aires."""
-    return _parsear_complejo_teatral(fetch_soup("https://complejoteatral.gob.ar/agenda/"), ahora_ba())
+    soup = fetch_soup("https://complejoteatral.gob.ar/agenda/")
+    eventos = _parsear_complejo_teatral(soup, ahora_ba())
+    if not eventos:   # pasa de a ratos: dejar en el registro qué respondió la web
+        raise ValueError(f"sin eventos: {len(str(soup))} caracteres, {len(soup.select('h2'))} h2, "
+                         f"{len(soup.select('.date'))} fechas, título {_texto_de(soup, 'title')!r}")
+    return eventos
 
 
 def fetch_recoleta() -> list[Evento]:
@@ -1081,6 +1086,22 @@ def _contiene_nombre(texto: str, nombre: str) -> bool:
     return bool(re.search(rf"\b{re.escape(_sin_acentos(nombre))}\b", _sin_acentos(texto)))
 
 
+def _sin_sala_fija(ev: Evento) -> bool:
+    """'Distintos puntos', 'Varias sedes', 'Lugar a confirmar': buscarlos daría un pin inventado en el centro."""
+    return bool(re.search(
+        r"\b(?:distint|diferent|divers|vari)[oa]?e?s (?:puntos|lugares|sedes|espacios|barrios|salas)\b"
+        r"|\ba (?:confirmar|definir)\b|\bsecret (?:location|place)\b", _sin_acentos(ev.lugar)))
+
+
+_OTRAS_CIUDADES = r"(?:mar del plata|punta del este|pinamar|villa gesell|carilo)"
+
+
+def _es_fuera_de_la_ciudad(ev: Evento) -> bool:
+    """Las ticketeras mezclan shows de otras ciudades con salas homónimas (Vorterix de Mar del Plata)."""
+    return bool(re.search(rf"\b{_OTRAS_CIUDADES}\b", _sin_acentos(ev.lugar))
+                or re.search(rf"\ben (?:{_OTRAS_CIUDADES}|rio de janeiro|montevideo)\b", _sin_acentos(ev.titulo)))
+
+
 def geocodificar_eventos(eventos: list[Evento], cache_path: str = "geocode_cache.json") -> None:
     """
     Ubica cada evento por, en orden: coordenadas de la propia fuente, otra función en la
@@ -1102,8 +1123,11 @@ def geocodificar_eventos(eventos: list[Evento], cache_path: str = "geocode_cache
     cache_modificado = False
 
     for ev in eventos:
-        coords = (ev.lat, ev.lng) if ev.lat is not None else salas_conocidas.get(_sin_acentos(ev.lugar))
-        if not coords:
+        sin_sala = _sin_sala_fija(ev)
+        if sin_sala:
+            ev.lat = ev.lng = None
+        coords = None if sin_sala else (ev.lat, ev.lng) if ev.lat is not None else salas_conocidas.get(_sin_acentos(ev.lugar))
+        if not coords and not sin_sala:
             coords = next(
                 ((lat, lng) for clave, (lat, lng, _) in LUGARES_CABA.items() if _contiene_nombre(ev.lugar, clave)),
                 None,
@@ -1111,7 +1135,7 @@ def geocodificar_eventos(eventos: list[Evento], cache_path: str = "geocode_cache
 
         consulta = ev.direccion or limpiar_lugar(ev.lugar)
         es_barrio = _sin_acentos(consulta) in BARRIOS_CABA
-        if not coords and consulta and not es_barrio:
+        if not coords and consulta and not es_barrio and not sin_sala:
             clave_cache = consulta.lower()
             if clave_cache not in cache and consultas < MAX_CONSULTAS_NOMINATIM:
                 if consultas:
@@ -1260,8 +1284,39 @@ MAX_OBRAS = 120
 MIN_EVENTOS = 50
 
 
-def recolectar(fuentes) -> list[Evento]:
-    """Lee cada fuente y, al final, reintenta una vez las que fallaron o vinieron vacías."""
+CACHE_FUENTES = "fuentes_cache.json"
+DIAS_LECTURA_GUARDADA = 7
+
+
+def _leer_guardado(cache_path) -> dict:
+    try:
+        with open(cache_path, encoding="utf-8") as f:
+            guardado = json.load(f)
+        return guardado if isinstance(guardado, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _lectura_guardada(guardado: dict, nombre: str) -> tuple[list[Evento], Optional[datetime]]:
+    """Última lectura buena de la fuente, si no tiene más de DIAS_LECTURA_GUARDADA días."""
+    try:
+        leido = datetime.fromisoformat(guardado[nombre]["leido"])
+        if (ahora_ba().date() - leido.date()).days > DIAS_LECTURA_GUARDADA:
+            return [], None
+        return [
+            Evento(**{**e, "fecha": datetime.fromisoformat(e["fecha"]) if e.get("fecha") else None})
+            for e in guardado[nombre]["eventos"]
+        ], leido
+    except (KeyError, TypeError, ValueError):
+        return [], None
+
+
+def recolectar(fuentes, cache_path=CACHE_FUENTES) -> list[Evento]:
+    """
+    Lee cada fuente y, al final, reintenta una vez las que fallaron o vinieron vacías.
+    Si tampoco responden, usa su última lectura buena.
+    """
+    guardado = _leer_guardado(cache_path)
     eventos = []
     pendientes = list(fuentes)
     for ultimo_intento in (False, True):
@@ -1273,14 +1328,24 @@ def recolectar(fuentes) -> list[Evento]:
                 nuevos, error = [], exc
             if nuevos:
                 eventos += nuevos
+                guardado[nombre] = {
+                    "leido": ahora_ba().isoformat(),
+                    "eventos": [{**asdict(e), "fecha": e.fecha.isoformat() if e.fecha else None} for e in nuevos],
+                }
                 print(f"[ok] {nombre}: {len(nuevos)} eventos")
             elif ultimo_intento:
                 print(f"[aviso] {nombre}: {error}")
+                previos, leido = _lectura_guardada(guardado, nombre)
+                if previos:
+                    eventos += previos
+                    print(f"[aviso] {nombre}: se usan {len(previos)} eventos leídos el {leido:%d/%m}")
             else:
                 fallidas.append((nombre, leer))
         pendientes = fallidas
         if pendientes and not ultimo_intento:
             time.sleep(30)
+    with open(cache_path, "w", encoding="utf-8") as f:
+        json.dump(guardado, f, ensure_ascii=False)
     return eventos
 
 
@@ -1305,6 +1370,7 @@ def main():
     eventos = recolectar(fuentes)
 
     ahora = ahora_ba()
+    eventos = [e for e in eventos if not _es_fuera_de_la_ciudad(e)]
     eventos = dedupe(expandir_fechas(eventos, ahora, args.dias))
     eventos_semana = filtrar_semana(eventos, dias=args.dias)
 
