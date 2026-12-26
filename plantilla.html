@@ -95,7 +95,7 @@
   .encabezado-dia { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 26px 0 6px; }
   h2 { margin: 0; font-size: 1.65rem; font-weight: 750; font-stretch: 108%; letter-spacing: -.015em; line-height: 1.15; }
   .cuenta { color: var(--suave); }
-  .efemeride { margin: 4px 0 0; max-width: 68ch; color: var(--suave); font-size: .92rem; }
+  .aclaracion { margin: 4px 0 0; max-width: 68ch; color: var(--suave); font-size: .92rem; }
   .cuerpo-dia { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 440px); gap: 36px; padding-bottom: 72px; align-items: start; }
   .mapa-caja { position: sticky; top: 104px; }
   #mapa { height: calc(100vh - 128px); min-height: 340px; max-height: 760px; border-radius: 14px; background: var(--panel); z-index: 0; }
@@ -238,7 +238,6 @@
     </div></div>
     <div class="ancho" id="panel-dia" role="tabpanel" tabindex="-1">
       <div class="encabezado-dia"><h2 id="titulo-dia"></h2><span class="cuenta" id="cuenta-dia" aria-live="polite"></span></div>
-      <p class="efemeride" id="efemeride"></p>
       <div class="cuerpo-dia" id="cuerpo-dia">
         <div class="lista-dia" id="lista-dia"></div>
         <aside class="mapa-caja" aria-label="Mapa de los eventos del día"><div id="mapa"></div><p class="mapa-nota" id="mapa-nota"></p></aside>
@@ -251,7 +250,7 @@
   <section id="v-cartel" class="ancho" hidden></section>
 </main>
 
-<footer class="ancho"><div class="pie"><p>Los datos salen de las webs de cada fuente y pueden cambiar: confirmá fecha, hora y precio en el enlace del evento antes de ir. Mapa de OpenStreetMap. Efemérides de Wikipedia (CC BY-SA).</p></div></footer>
+<footer class="ancho"><div class="pie"><p>Los datos salen de las webs de cada fuente y pueden cambiar: confirmá fecha, hora y precio en el enlace del evento antes de ir. Mapa de OpenStreetMap.</p></div></footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
@@ -349,7 +348,6 @@ function dibujarDia(eventos) {
   const d = estado.dia;
   $('titulo-dia').textContent = `${sem(d)[0].toUpperCase()}${sem(d).slice(1)} ${num(d)} de ${mes(d)}`;
   $('cuenta-dia').textContent = eventos.length ? cuantos(eventos.length) : '';
-  $('efemeride').textContent = DATOS.efemerides[d] || '';
   $('panel-dia').setAttribute('aria-labelledby', `tab-${d}`);
   const conHora = eventos.filter(e => e.h), sinHora = eventos.filter(e => !e.h);
   const bloques = FRANJAS.map(([n]) => [n, []]);
@@ -461,7 +459,7 @@ function dibujarCalendario(porDia) {
 function dibujarCartel() {
   const l = OBRAS.filter(pasa);
   $('v-cartel').innerHTML = l.length ? `<div class="encabezado-dia"><h2>Teatro en cartel</h2><span class="cuenta">${cuantos(l.length, 'obra', 'obras')}</span></div>
-    <p class="efemeride">Alternativa Teatral no publica las fechas en su listado. Entrá a cada obra para ver días y funciones.</p>
+    <p class="aclaracion">Alternativa Teatral no publica las fechas en su listado. Entrá a cada obra para ver días y funciones.</p>
     <ul class="lista obras">${l.map(e => `<li class="fila">${insignia(e.c)}<div>${enlace(e)}<div class="lugar">${esc(e.l)}</div></div></li>`).join('')}</ul>` : sinResultados('en cartel');
 }
 

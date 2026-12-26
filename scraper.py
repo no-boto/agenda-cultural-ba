@@ -25,13 +25,6 @@ try:
 except Exception:
     TZ_BA = timezone(timedelta(hours=-3))
 
-try:
-    from efemerides import efemeride_del_dia
-except ImportError:
-    def efemeride_del_dia(fecha: datetime, cantidad: int = 1) -> list[str]:
-        return []
-
-
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -1236,7 +1229,6 @@ def _evento_para_pagina(e: Evento) -> dict:
 
 def datos_pagina(
     eventos: list[Evento], dias: int, obras: list[Evento], ahora: datetime,
-    efemerides: dict[str, str] | None = None,
 ) -> dict:
     ordenados = sorted(eventos, key=lambda e: (e.fecha, e.horario or "99:99", e.titulo.lower()))
     grupo_de = {id(e): n for n, grupo in enumerate(agrupar_varios_dias(ordenados)) for e in grupo}
@@ -1244,7 +1236,6 @@ def datos_pagina(
         "desde": ahora.strftime("%Y-%m-%d"),
         "dias": dias,
         "actualizado": ahora.strftime("%d/%m a las %H:%M"),
-        "efemerides": efemerides or {},
         "eventos": [
             _evento_para_pagina(e) | ({"g": grupo_de[id(e)]} if id(e) in grupo_de else {}) for e in ordenados
         ],
@@ -1258,9 +1249,8 @@ PLANTILLA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plantilla.
 
 def generar_html(
     eventos: list[Evento], dias: int, obras: list[Evento], ahora: datetime,
-    efemerides: dict[str, str] | None = None,
 ) -> str:
-    datos = json.dumps(datos_pagina(eventos, dias, obras, ahora, efemerides), ensure_ascii=False)
+    datos = json.dumps(datos_pagina(eventos, dias, obras, ahora), ensure_ascii=False)
     with open(PLANTILLA, encoding="utf-8") as f:
         # Escapar "<" impide que un título cierre la etiqueta <script>
         return f.read().replace("__DATOS__", datos.replace("<", "\\u003c"))
@@ -1329,12 +1319,7 @@ def main():
         raise SystemExit(f"Solo {len(eventos_semana)} eventos: no se genera la página para no pisar la anterior")
 
     geocodificar_eventos(eventos_semana + obras_sin_fecha)
-    efemerides = {}
-    for n in range(7):
-        dia = ahora + timedelta(days=n)
-        efemerides[dia.strftime("%Y-%m-%d")] = next(iter(efemeride_del_dia(dia)), "")
-
-    html_final = generar_html(eventos_semana, args.dias, obras_sin_fecha, ahora, efemerides)
+    html_final = generar_html(eventos_semana, args.dias, obras_sin_fecha, ahora)
 
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(html_final)
