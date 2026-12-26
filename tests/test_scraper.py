@@ -275,6 +275,106 @@ def test_mapa_consulta_nominatim_por_direccion_y_una_vez_por_sala(tmp_path, sin_
     assert sin_nominatim == ["Sarmiento 3131"]
 
 
-def test_html_sin_coordenadas_no_ofrece_boton_mapa(tmp_path, sin_nominatim):
-    ev = Evento("Show", "x", fecha=HOY, lugar="Sala Desconocida")
-    assert "verEnMapa(" not in s._render_tarjeta_evento(ev, "2026-12-26", 0)
+# --- Eventos de varios días ------------------------------------------------
+
+def dias_de(texto, hoy=HOY, dias=14):
+    base = Evento("Muestra", "x", fecha_texto=texto, fecha=hoy)
+    return [e.fecha.strftime("%d/%m") for e in s.expandir_fechas([base], hoy, dias)]
+
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("Del 28 al 30 de diciembre", ["28/12", "29/12", "30/12"]),
+    ("Del 30 de diciembre al 2 de enero", ["30/12", "31/12", "01/01", "02/01"]),
+    ("Del 26 de diciembre al 9 de enero. Sábados", ["26/12", "02/01", "09/01"]),
+    ("Del lunes 28 al miércoles 30 de diciembre", ["28/12", "29/12", "30/12"]),
+    ("Viernes 1, sábado 2 y viernes 8 de enero", ["01/01", "02/01", "08/01"]),
+    ("Sábados y domingos, 19 horas", ["26/12", "27/12", "02/01", "03/01", "09/01"]),
+    ("Desde el 7 de enero. Jueves a sábados", ["07/01", "08/01", "09/01"]),
+    ("27 de diciembre", ["27/12"]),
+])
+def test_expandir_fechas_crea_una_funcion_por_dia(texto, esperado):
+    assert dias_de(texto) == esperado
+
+
+def test_expandir_fechas_no_repite_las_relativas():
+    assert dias_de("HOY · 21:00") == ["26/12"]
+
+
+def test_expandir_fechas_no_toca_eventos_sin_texto():
+    ev = Evento("Show", "pogo.ar", fecha=HOY)
+    assert s.expandir_fechas([ev], HOY, 14) == [ev]
+
+
+def funcion(dia, lugar="Teatro Ciego", titulo="La Caverna"):
+    return Evento(titulo, "pogo.ar", fecha=datetime(2026, 12, dia), lugar=lugar)
+
+
+def test_agrupar_varios_dias_junta_mismo_titulo_y_sala():
+    a, b, otra_sala, suelto = funcion(27), funcion(30), funcion(28, "Konex"), funcion(27, titulo="U2")
+    assert s.agrupar_varios_dias([a, b, otra_sala, suelto]) == [[a, b]]
+
+
+# --- Descargas -------------------------------------------------------------
+
+class Respuesta:
+    def __init__(self, status, texto="<h1>ok</h1>", headers=None):
+        self.status_code, self.text, self.content = status, texto, texto.encode()
+        self.headers = {"Content-Type": "text/html; charset=utf-8", **(headers or {})}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise s.requests.HTTPError(str(self.status_code))
+
+
+def test_fetch_soup_espera_lo_que_pide_el_servidor_y_reintenta(monkeypatch):
+    respuestas = [Respuesta(429, headers={"Retry-After": "10"}), Respuesta(200)]
+    esperas = []
+    monkeypatch.setattr(s.requests, "get", lambda *a, **k: respuestas.pop(0))
+    monkeypatch.setattr(s.time, "sleep", esperas.append)
+    assert s.fetch_soup("https://x").h1.text == "ok"
+    assert esperas and esperas[0] >= 10
+
+
+def test_fetch_soup_se_rinde_tras_varios_429(monkeypatch):
+    monkeypatch.setattr(s.requests, "get", lambda *a, **k: Respuesta(429))
+    monkeypatch.setattr(s.time, "sleep", lambda _: None)
+    with pytest.raises(s.requests.HTTPError):
+        s.fetch_soup("https://x")
+
+
+# --- Página ----------------------------------------------------------------
+
+def test_html_no_permite_inyectar_codigo():
+    ev = Evento("</script><script>alert(1)</script>", "x", fecha=HOY, url="javascript:alert(1)")
+    pagina = s.generar_html([ev], 30, [], HOY)
+    assert "alert(1)</script>" not in pagina
+    assert "javascript:alert" not in pagina
+
+
+def test_datos_pagina_marca_el_grupo_de_varios_dias():
+    a, b, c = funcion(27), funcion(30), funcion(27, titulo="U2")
+    datos = s.datos_pagina([a, b, c], 30, [], HOY)
+    assert [e.get("g") for e in datos["eventos"]] == [0, None, 0]
+    assert datos["desde"] == "2026-12-26"
+
+
+def test_datos_pagina_solo_muestra_obras_ubicadas_en_caba():
+    dentro, fuera = Evento("A", "x", lat=-34.6, lng=-58.4), Evento("B", "x")
+    assert [o["t"] for o in s.datos_pagina([], 30, [dentro, fuera], HOY)["obras"]] == ["A"]
+
+
+# --- Efemérides ------------------------------------------------------------
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("El matemático ruso presenta su obra", False),
+    ("Independiente Medellín se consagró campeón colombiano", False),
+    ("Se funda el Club Atlético Rosario Central", True),
+    ("Los argentinos ganan el Mundial", True),
+])
+def test_efemerides_solo_argentinas(texto, esperado):
+    import efemerides
+    assert efemerides._es_argentina(texto) is esperado
+
+
+def test_limpiar_lugar_quita_separadores_sueltos():
+    assert s.limpiar_lugar("/ Teatro Presidente Alvear") == "Teatro Presidente Alvear"

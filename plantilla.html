@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agenda cultural de Buenos Aires</title>
+<meta name="description" content="Recitales, fiestas, teatro, cine, muestras y ferias en la Ciudad de Buenos Aires, día por día.">
+<meta name="color-scheme" content="light dark">
+<script>
+  const temaGuardado = localStorage.theme;
+  document.documentElement.dataset.tema = temaGuardado ||
+    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<style>
+  :root {
+    --fondo: #ffffff; --panel: #eef2f7; --tinta: #0d1b36; --suave: #52607a; --linea: #d3dbe6;
+    --azul: #1f3fb5; --sobre-azul: #ffffff; --resalte: #e3e9fb;
+  }
+  [data-tema="dark"] {
+    --fondo: #0f1a33; --panel: #1a2747; --tinta: #eef2fa; --suave: #a4b1ca; --linea: #33436a;
+    --azul: #a9bcff; --sobre-azul: #0f1a33; --resalte: #263660;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--fondo); color: var(--tinta);
+    font: 400 1rem/1.45 Archivo, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: 0; padding: 0; }
+  a { color: inherit; }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 3px solid var(--azul); outline-offset: 2px; border-radius: 4px; }
+  .ancho { max-width: 1240px; margin: 0 auto; padding: 0 24px; }
+  .solo-lector { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+  /* Encabezado */
+  .cabecera { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; padding-top: 28px; padding-bottom: 20px; }
+  h1 { margin: 0; font-size: clamp(1.7rem, 4.2vw, 2.9rem); font-weight: 800; font-stretch: 118%; line-height: 1; letter-spacing: -.025em; text-wrap: balance; }
+  .actualizado { margin: 8px 0 0; color: var(--suave); font-size: .9rem; }
+  .tema { flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--panel); display: grid; place-items: center; }
+  .tema svg { width: 20px; height: 20px; }
+
+  /* Vistas */
+  .vistas { display: flex; gap: 28px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--linea); }
+  .vistas button { flex: none; padding: 10px 0 12px; font-weight: 600; color: var(--suave); border-bottom: 4px solid transparent; margin-bottom: -1px; }
+  .vistas button:hover { color: var(--tinta); }
+  .vistas button[aria-current="page"] { color: var(--tinta); border-color: var(--azul); }
+
+  /* Filtros */
+  .filtros { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 16px; padding-bottom: 16px; }
+  .buscador { flex: 1 1 240px; min-width: 0; height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid var(--linea); background: var(--fondo); }
+  .buscador::placeholder { color: var(--suave); opacity: 1; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 14px 0 8px; border-radius: 22px; font-size: .92rem; font-weight: 500; border: 1px solid transparent; }
+  .chip:hover { background: var(--panel); }
+  .chip[aria-pressed="true"] { background: var(--resalte); border-color: var(--azul); }
+  .chip.texto { padding: 0 14px; border-color: var(--linea); }
+  .chip.texto[aria-pressed="true"] { border-color: var(--azul); }
+  .limpiar { padding: 0 10px; height: 44px; color: var(--azul); font-weight: 600; font-size: .92rem; text-decoration: underline; text-underline-offset: 3px; }
+
+  /* La "línea": letra y color por tipo de evento */
+  .linea { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--c); color: var(--ct); font-size: .82rem; font-weight: 700; line-height: 1; }
+
+  /* Pestañas de días */
+  .barra-dias { position: sticky; top: 0; z-index: 1100; background: var(--fondo); border-bottom: 1px solid var(--linea); }
+  .dias { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding-top: 8px; padding-bottom: 8px; }
+  .dia { flex: none; min-width: 66px; padding: 7px 10px 8px; border-radius: 10px; text-align: center; line-height: 1.15; }
+  .dia:hover { background: var(--panel); }
+  .dia .sem { display: block; font-size: .8rem; color: var(--suave); }
+  .dia .num { display: block; font-size: 1.45rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .dia .cant { display: block; font-size: .76rem; color: var(--suave); font-variant-numeric: tabular-nums; }
+  .dia.finde .sem { font-weight: 700; }
+  .dia.finde:not([aria-selected="true"]) .sem { color: var(--tinta); }
+  .dia.vacio { opacity: .5; }
+  .dia[aria-selected="true"] { background: var(--azul); }
+  .dia[aria-selected="true"] span { color: var(--sobre-azul); }
+  .mes-sep { flex: none; align-self: center; padding: 0 6px 0 12px; font-weight: 700; color: var(--suave); font-size: .85rem; }
+
+  /* Vista por día */
+  .encabezado-dia { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 26px 0 6px; }
+  h2 { margin: 0; font-size: 1.65rem; font-weight: 750; font-stretch: 108%; letter-spacing: -.015em; line-height: 1.15; }
+  .cuenta { color: var(--suave); }
+  .efemeride { margin: 4px 0 0; max-width: 68ch; color: var(--suave); font-size: .92rem; }
+  .cuerpo-dia { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 440px); gap: 36px; padding-bottom: 72px; align-items: start; }
+  .mapa-caja { position: sticky; top: 104px; }
+  #mapa { height: calc(100vh - 128px); min-height: 340px; max-height: 760px; border-radius: 14px; background: var(--panel); z-index: 0; }
+  .mapa-nota { margin: 8px 0 0; font-size: .84rem; color: var(--suave); }
+  .alternar-mapa { display: none; }
+  h3 { margin: 28px 0 4px; font-size: 1rem; font-weight: 700; }
+  .lista { list-style: none; margin: 0; padding: 0; }
+  .fila { display: grid; grid-template-columns: 52px 26px minmax(0, 1fr) auto; gap: 2px 14px; padding: 13px 0; border-top: 1px solid var(--linea); align-items: start; }
+  .fila .hora { font-weight: 700; font-variant-numeric: tabular-nums; line-height: 26px; }
+  .titulo { font-weight: 600; font-size: 1.06rem; line-height: 1.3; text-decoration: none; overflow-wrap: anywhere; }
+  a.titulo:hover { text-decoration: underline; text-decoration-color: var(--c); text-decoration-thickness: 3px; text-underline-offset: 4px; }
+  .lugar { color: var(--suave); font-size: .92rem; overflow-wrap: anywhere; }
+  .lugar button, .otras { color: var(--azul); font-weight: 500; font-size: .92rem; text-align: left; }
+  .lugar button:hover, .otras:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .lugar button::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; border: 2px solid currentColor; }
+  .otras { display: block; margin-top: 2px; }
+  .precio { text-align: right; line-height: 26px; white-space: nowrap; font-size: .95rem; font-variant-numeric: tabular-nums; }
+  .precio small { color: var(--suave); font-size: .82rem; }
+  .gratis { font-weight: 700; }
+  .fila.activa { background: var(--resalte); box-shadow: -12px 0 0 var(--resalte), 12px 0 0 var(--resalte); }
+  .vacio-msg { padding: 48px 0; max-width: 52ch; }
+  .vacio-msg p { margin: 0 0 12px; }
+  .vacio-msg button { color: var(--azul); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
+  /* Mapa */
+  .pin { display: grid; place-items: center; border-radius: 50%; background: var(--c); color: var(--ct); border: 2px solid #fff; font: 700 13px/1 Archivo, Arial, sans-serif; box-shadow: 0 1px 4px rgb(13 27 54 / .45); }
+  .leaflet-container { font-family: inherit; }
+  .leaflet-popup-content { margin: 14px 16px; font-size: .92rem; line-height: 1.35; }
+  .leaflet-popup-content ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 200px; overflow: auto; }
+  .leaflet-popup-content li { padding: 5px 0; }
+  .leaflet-popup-content a { color: var(--azul); font-weight: 600; }
+  .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--fondo); color: var(--tinta); }
+  [data-tema="dark"] .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.88); }
+
+  /* Varios días: cada evento es un recorrido y cada fecha, una estación */
+  .seccion-varios { padding: 30px 0 12px; }
+  .seccion-varios > p { margin: 4px 0 16px; color: var(--suave); max-width: 64ch; }
+  .recorridos { --cols: 31; }
+  .regla, .recorrido { display: grid; grid-template-columns: minmax(200px, 330px) minmax(0, 1fr); gap: 24px; align-items: center; }
+  .regla { position: sticky; top: 0; z-index: 5; background: var(--fondo); padding: 8px 0; border-bottom: 1px solid var(--linea); }
+  .escala, .via { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); }
+  .escala span { text-align: center; font-size: .78rem; line-height: 1.2; color: var(--suave); font-variant-numeric: tabular-nums; }
+  .escala span.finde { color: var(--tinta); font-weight: 700; }
+  .escala i { display: block; font-style: normal; font-size: .7rem; }
+  .recorrido { padding: 12px 0; border-bottom: 1px solid var(--linea); }
+  .recorrido .datos { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 0 12px; }
+  .recorrido .fechas { color: var(--tinta); font-size: .88rem; }
+  .via { position: relative; height: 30px; align-items: center; }
+  .via::before { content: ""; grid-row: 1; grid-column: 1 / -1; height: 1px; background: var(--linea); }
+  .via .tramo { grid-row: 1; height: 5px; background: var(--c); opacity: .35; margin: 0 calc(50% / var(--n)); }
+  .via .seguido { grid-row: 1; height: 9px; background: var(--c); margin: 0 calc(50% / var(--n)); }
+  .estacion { grid-row: 1; justify-self: center; width: 19px; height: 19px; max-width: 100%; aspect-ratio: 1; border-radius: 50%; background: var(--fondo); border: 5px solid var(--c); z-index: 1; position: relative; }
+  .estacion::after { content: ""; position: absolute; inset: -11px -7px; }
+  .estacion:hover { background: var(--c); }
+
+  /* Calendario */
+  .meses { display: grid; gap: 36px; padding: 30px 0 72px; }
+  .grilla { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 14px; }
+  .grilla .sem { font-size: .85rem; color: var(--suave); padding: 0 8px; }
+  .celda { min-height: 118px; padding: 9px 10px 10px; border-radius: 10px; background: var(--panel); text-align: left; display: flex; flex-direction: column; gap: 3px; overflow: hidden; }
+  button.celda:hover { background: var(--resalte); }
+  .celda.fuera { background: none; color: var(--suave); opacity: .55; }
+  .celda .num { font-size: 1.25rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .celda.hoy .num { align-self: flex-start; margin: -3px 0 0 -4px; padding: 3px 8px; border-radius: 8px; background: var(--azul); color: var(--sobre-azul); }
+  .celda .cant { font-size: .86rem; color: var(--suave); }
+  .celda .muestra { padding-left: 8px; border-left: 3px solid var(--c); font-size: .82rem; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .mezcla { display: flex; height: 7px; border-radius: 4px; overflow: hidden; margin-top: auto; }
+  .mezcla i { background: var(--c); }
+
+  .obras { columns: 2; column-gap: 48px; padding: 12px 0 72px; }
+  .obras .fila { break-inside: avoid; grid-template-columns: 26px minmax(0, 1fr); }
+  .pie { border-top: 1px solid var(--linea); padding: 22px 0 40px; color: var(--suave); font-size: .88rem; }
+  .pie p { margin: 0; max-width: 78ch; }
+
+  @media (max-width: 900px) {
+    .ancho { padding: 0 16px; }
+    .cabecera { padding-top: 18px; padding-bottom: 12px; align-items: flex-start; }
+    .vistas { gap: 16px; font-size: .95rem; }
+    .filtros { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0; padding-top: 12px; padding-bottom: 12px; }
+    .buscador { flex: 0 0 210px; font-size: 1rem; }
+    .chips { flex-wrap: nowrap; }
+    .chip { flex: none; }
+    .cuerpo-dia { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .mapa-caja { display: none; position: static; padding-top: 14px; }
+    .ver-mapa .mapa-caja { display: block; }
+    .ver-mapa .lista-dia { display: none; }
+    #mapa { height: 66vh; }
+    .alternar-mapa { display: block; position: fixed; z-index: 1200; bottom: 18px; left: 50%; transform: translateX(-50%); height: 48px; padding: 0 24px; border-radius: 24px; background: var(--azul); color: var(--sobre-azul); font-weight: 700; box-shadow: 0 3px 14px rgb(13 27 54 / .35); }
+    .fila { grid-template-columns: 46px 26px minmax(0, 1fr); gap: 2px 10px; }
+    .fila .precio { grid-column: 3; text-align: left; line-height: 1.4; }
+    .regla { display: none; }
+    .recorrido { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+    .estacion { width: 11px; height: 11px; border-width: 3px; pointer-events: none; }
+    .grilla { gap: 3px; }
+    .grilla .sem { padding: 0; text-align: center; }
+    .celda { min-height: 68px; padding: 6px; border-radius: 7px; align-items: stretch; }
+    .celda .num { font-size: 1.05rem; }
+    .celda.hoy .num { margin: -2px 0 0 -2px; padding: 2px 5px; }
+    .celda .muestra, .celda .cant span { display: none; }
+    .obras { columns: 1; }
+    h2 { font-size: 1.35rem; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .via .tramo, .via .seguido { transform-origin: left; animation: trazar .7s cubic-bezier(.2, .7, .2, 1); }
+    @keyframes trazar { from { transform: scaleX(0); } }
+  }
+</style>
+</head>
+<body>
+<header class="ancho cabecera">
+  <div>
+    <h1>Agenda cultural de Buenos Aires</h1>
+    <p class="actualizado" id="actualizado"></p>
+  </div>
+  <button class="tema" id="tema" type="button" aria-label="Cambiar entre tema claro y oscuro">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>
+  </button>
+</header>
+
+<nav class="ancho" aria-label="Vistas de la agenda"><div class="vistas" id="vistas">
+  <button type="button" data-vista="dia">Día por día</button>
+  <button type="button" data-vista="varios">Varios días</button>
+  <button type="button" data-vista="calendario">Calendario</button>
+  <button type="button" data-vista="cartel">En cartel</button>
+</div></nav>
+
+<div class="ancho filtros" role="search">
+  <input class="buscador" id="buscar" type="search" placeholder="Artista, obra o sala" aria-label="Buscar por artista, obra o sala">
+  <div class="chips" id="chips"></div>
+  <button class="chip texto" id="gratis" type="button" aria-pressed="false">Gratis</button>
+  <button class="limpiar" id="limpiar" type="button" hidden>Quitar filtros</button>
+</div>
+
+<main>
+  <section id="v-dia" hidden>
+    <div class="barra-dias"><div class="ancho dias" id="dias" role="tablist" aria-label="Días"></div></div>
+    <div class="ancho" id="panel-dia" role="tabpanel" tabindex="-1">
+      <div class="encabezado-dia"><h2 id="titulo-dia"></h2><span class="cuenta" id="cuenta-dia" aria-live="polite"></span></div>
+      <p class="efemeride" id="efemeride"></p>
+      <div class="cuerpo-dia" id="cuerpo-dia">
+        <div class="lista-dia" id="lista-dia"></div>
+        <aside class="mapa-caja" aria-label="Mapa de los eventos del día"><div id="mapa"></div><p class="mapa-nota" id="mapa-nota"></p></aside>
+      </div>
+      <button class="alternar-mapa" id="alternar-mapa" type="button">Ver mapa</button>
+    </div>
+  </section>
+  <section id="v-varios" class="ancho" hidden></section>
+  <section id="v-calendario" class="ancho" hidden></section>
+  <section id="v-cartel" class="ancho" hidden></section>
+</main>
+
+<footer class="ancho"><div class="pie"><p>Los datos salen de las webs de cada fuente y pueden cambiar: confirmá fecha, hora y precio en el enlace del evento antes de ir. Mapa de OpenStreetMap. Efemérides de Wikipedia (CC BY-SA).</p></div></footer>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script>
+const DATOS = __DATOS__;
+
+const LINEAS = {
+  'Música y Recitales': ['M', '#3a5be0', '#fff', 'Música'],
+  'Fiestas y Electrónica': ['F', '#9a35b0', '#fff', 'Fiestas'],
+  'Teatro y Artes Escénicas': ['T', '#d8232a', '#fff', 'Teatro'],
+  'Cine y Audiovisual': ['C', '#ffce1f', '#0d1b36', 'Cine'],
+  'Arte y Exposiciones': ['A', '#2fb1e6', '#0d1b36', 'Arte'],
+  'Ferias y Gastronomía': ['G', '#0a8a4b', '#fff', 'Ferias'],
+  'Charlas, Talleres y Literatura': ['L', '#f28a1e', '#0d1b36', 'Charlas'],
+  'Cultura y Paseos': ['P', '#6d7a92', '#fff', 'Otros'],
+};
+const SEM = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const plano = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const cuantos = (n, uno = 'evento', varios = 'eventos') => `${n} ${n === 1 ? uno : varios}`;
+
+/* Fechas: siempre 'AAAA-MM-DD'; el mediodía UTC evita corrimientos por zona horaria */
+const aFecha = iso => new Date(iso + 'T12:00:00Z');
+const sumar = (iso, n) => { const d = aFecha(iso); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const sem = iso => SEM[aFecha(iso).getUTCDay()];
+const num = iso => aFecha(iso).getUTCDate();
+const mes = iso => MES[aFecha(iso).getUTCMonth()];
+const esFinde = iso => [0, 6].includes(aFecha(iso).getUTCDay());
+const hoyBA = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());
+
+/* Los días que ya pasaron no se muestran, aunque la página no se haya regenerado */
+const fin = sumar(DATOS.desde, DATOS.dias);
+const inicio = hoyBA > DATOS.desde && hoyBA <= fin ? hoyBA : DATOS.desde;
+const DIAS = [];
+for (let d = inicio; d <= fin; d = sumar(d, 1)) DIAS.push(d);
+const preparar = (e, i) => Object.assign(e, { i, q: plano(`${e.t} ${e.l} ${e.d} ${e.c} ${e.w}`) });
+const EVENTOS = DATOS.eventos.filter(e => e.f >= inicio).map(preparar);
+const OBRAS = DATOS.obras.map(preparar);
+const GRUPOS = Object.values(Object.groupBy ? Object.groupBy(EVENTOS.filter(e => e.g !== undefined), e => e.g)
+  : EVENTOS.reduce((a, e) => { if (e.g !== undefined) (a[e.g] ??= []).push(e); return a; }, {}))
+  .filter(g => new Set(g.map(e => e.f)).size > 1);
+const GRUPO_DE = new Map(GRUPOS.flatMap(g => g.map(e => [e, g])));
+
+const estado = { vista: 'dia', dia: DIAS[0], cats: new Set(), gratis: false, texto: '' };
+const pasa = e => (!estado.cats.size || estado.cats.has(e.c)) && (!estado.gratis || e.gratis) &&
+  estado.texto.split(/\s+/).every(p => e.q.includes(p));
+const hayFiltros = () => estado.cats.size || estado.gratis || estado.texto;
+const color = c => `--c:${LINEAS[c][1]};--ct:${LINEAS[c][2]}`;
+const insignia = c => `<span class="linea" style="${color(c)}" title="${esc(c)}"><span aria-hidden="true">${LINEAS[c][0]}</span><span class="solo-lector">${esc(c)}</span></span>`;
+const enlace = e => e.u ? `<a class="titulo" href="${esc(e.u)}" target="_blank" rel="noopener noreferrer" style="${color(e.c)}">${esc(e.t)}</a>` : `<span class="titulo">${esc(e.t)}</span>`;
+const precio = e => e.gratis ? '<span class="gratis">Gratis</span>' : e.p ? esc(e.p).replace(/^desde/i, '<small>desde</small>') : '';
+const sinResultados = donde => `<div class="vacio-msg"><p>${hayFiltros() ? `Ningún evento ${donde} coincide con los filtros.` : `Todavía no hay eventos cargados ${donde}.`}</p>${hayFiltros() ? '<button type="button" data-limpiar>Quitar filtros</button>' : ''}</div>`;
+
+/* ---------- Día por día ---------- */
+function dibujarDias(porDia) {
+  const teniaFoco = $('dias').contains(document.activeElement);
+  let mesPrevio = mes(DIAS[0]);
+  $('dias').innerHTML = DIAS.map(d => {
+    const n = (porDia[d] || []).length, sep = mes(d) !== mesPrevio ? `<span class="mes-sep" aria-hidden="true">${mes(d)}</span>` : '';
+    mesPrevio = mes(d);
+    const nombre = d === hoyBA ? 'hoy' : d === sumar(hoyBA, 1) ? 'mañana' : sem(d).slice(0, 3);
+    return `${sep}<button type="button" role="tab" id="tab-${d}" aria-controls="panel-dia" class="dia${esFinde(d) ? ' finde' : ''}${n ? '' : ' vacio'}" data-dia="${d}"
+      aria-selected="${d === estado.dia}" tabindex="${d === estado.dia ? 0 : -1}" aria-label="${sem(d)} ${num(d)} de ${mes(d)}, ${cuantos(n)}">
+      <span class="sem">${nombre}</span><span class="num">${num(d)}</span><span class="cant">${n || 'nada'}</span></button>`;
+  }).join('');
+  if (teniaFoco) $(`tab-${estado.dia}`).focus({ preventScroll: true });
+}
+
+const FRANJAS = [['Madrugada', h => h < '06:00'], ['Mañana', h => h < '12:00'], ['Tarde', h => h < '19:00'], ['Noche', () => true]];
+function fila(e) {
+  const otras = (GRUPO_DE.get(e) || []).filter(o => o.f !== e.f).map(o => o.f).filter((f, i, a) => a.indexOf(f) === i);
+  return `<li class="fila" data-i="${e.i}">
+    <span class="hora">${esc(e.h || '')}</span>${insignia(e.c)}
+    <div>${enlace(e)}
+      <div class="lugar">${e.la !== undefined ? `<button type="button" data-ubicar="${e.i}" aria-label="Ver ${esc(e.l || e.t)} en el mapa">${esc(e.l || 'Ver en el mapa')}</button>` : esc(e.l)}${e.d ? ` <span>${esc(e.d)}</span>` : ''}</div>
+      ${otras.length ? `<button type="button" class="otras" data-grupo="${e.g}">También ${esc(resumenFechas(otras, 3))}</button>` : ''}
+    </div>
+    <span class="precio">${precio(e)}</span></li>`;
+}
+function resumenFechas(fechas, max = 99) {
+  const partes = [];
+  for (let i = 0; i < fechas.length; i++) {
+    let j = i;
+    while (fechas[j + 1] === sumar(fechas[j], 1)) j++;
+    const uno = f => `${sem(f).slice(0, 3)} ${num(f)}/${aFecha(f).getUTCMonth() + 1}`;
+    partes.push(j - i >= 2 ? `del ${uno(fechas[i])} al ${uno(fechas[j])}` : uno(fechas[i]));
+    if (j - i >= 2) i = j;
+  }
+  const visibles = partes.slice(0, max), resto = partes.length - visibles.length;
+  if (resto) return `${visibles.join(', ')} y ${resto} más`;
+  return visibles.length > 1 ? `${visibles.slice(0, -1).join(', ')} y ${visibles.at(-1)}` : visibles[0];
+}
+function dibujarDia(eventos) {
+  const d = estado.dia;
+  $('titulo-dia').textContent = `${sem(d)[0].toUpperCase()}${sem(d).slice(1)} ${num(d)} de ${mes(d)}`;
+  $('cuenta-dia').textContent = eventos.length ? cuantos(eventos.length) : '';
+  $('efemeride').textContent = DATOS.efemerides[d] || '';
+  $('panel-dia').setAttribute('aria-labelledby', `tab-${d}`);
+  const conHora = eventos.filter(e => e.h), sinHora = eventos.filter(e => !e.h);
+  const bloques = FRANJAS.map(([n]) => [n, []]);
+  conHora.forEach(e => bloques[FRANJAS.findIndex(([, f]) => f(e.h))][1].push(e));
+  bloques.push(['Sin horario publicado', sinHora]);
+  $('lista-dia').innerHTML = eventos.length
+    ? bloques.filter(([, l]) => l.length).map(([n, l]) => `<h3>${n}</h3><ul class="lista">${l.map(fila).join('')}</ul>`).join('')
+    : sinResultados('este día');
+  dibujarMapa(eventos);
+}
+
+/* ---------- Mapa ---------- */
+let mapa, capa, pines = new Map();
+function dibujarMapa(eventos) {
+  if (!window.L) { $('mapa-nota').textContent = 'No se pudo cargar el mapa. La lista funciona igual.'; return; }
+  if (!mapa) {
+    mapa = L.map('mapa', { scrollWheelZoom: false, zoomSnap: .5 }).setView([-34.6037, -58.4116], 12);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(mapa);
+    capa = L.layerGroup().addTo(mapa);
+  }
+  capa.clearLayers(); pines = new Map();
+  const salas = new Map();
+  eventos.filter(e => e.la !== undefined).forEach(e => {
+    const k = `${e.la.toFixed(4)},${e.lo.toFixed(4)}`;
+    salas.set(k, [...(salas.get(k) || []), e]);
+  });
+  const puntos = [];
+  salas.forEach(lista => {
+    const e = lista[0], unica = lista.every(x => x.c === e.c), t = lista.length > 1 ? 30 : 24;
+    const icono = L.divIcon({ className: '', iconSize: [t, t], html: `<div class="pin" style="width:${t}px;height:${t}px;${unica ? color(e.c) : '--c:#0d1b36;--ct:#fff'}">${lista.length > 1 ? lista.length : LINEAS[e.c][0]}</div>` });
+    const pin = L.marker([e.la, e.lo], { icon: icono, title: e.l || e.t }).bindPopup(
+      `<strong>${esc(e.l || 'Buenos Aires')}</strong>${e.aprox ? '<br>Ubicación aproximada: centro del barrio' : ''}<ul>${lista.map(x => `<li>${x.h ? `${esc(x.h)} ` : ''}${x.u ? `<a href="${esc(x.u)}" target="_blank" rel="noopener noreferrer">${esc(x.t)}</a>` : esc(x.t)}</li>`).join('')}</ul>`, { maxWidth: 270 });
+    pin.addTo(capa); puntos.push([e.la, e.lo]);
+    lista.forEach(x => pines.set(x.i, pin));
+  });
+  const faltan = eventos.length - eventos.filter(e => e.la !== undefined).length;
+  $('mapa-nota').textContent = faltan ? `${cuantos(faltan)} sin ubicación conocida.` : '';
+  encuadrar = () => { mapa.invalidateSize(); if (puntos.length) mapa.fitBounds(puntos, { padding: [28, 28], maxZoom: 15, animate: false }); };
+  encuadrar();
+}
+let encuadrar = () => {};
+function ubicar(i) {
+  const pin = pines.get(i); if (!pin) return;
+  document.querySelectorAll('.fila.activa').forEach(f => f.classList.remove('activa'));
+  document.querySelector(`.fila[data-i="${i}"]`)?.classList.add('activa');
+  if (getComputedStyle($('alternar-mapa')).display !== 'none') verMapa(true);
+  mapa.invalidateSize(); mapa.setView(pin.getLatLng(), 15); pin.openPopup();
+}
+function verMapa(si) {
+  $('cuerpo-dia').classList.toggle('ver-mapa', si);
+  $('alternar-mapa').textContent = si ? 'Ver lista' : 'Ver mapa';
+  if (si) { encuadrar(); $('panel-dia').scrollIntoView(); }
+}
+
+/* ---------- Varios días ---------- */
+/* Corrido: ocupa casi todos los días entre la primera y la última fecha (una muestra puede cerrar los lunes) */
+function esCorrido(g) {
+  const f = [...new Set(g.map(e => e.f))];
+  return f.length / (1 + (aFecha(f.at(-1)) - aFecha(f[0])) / 864e5) >= .7;
+}
+function recorrido(g) {
+  const e = g[0], fechas = [...new Set(g.map(x => x.f))], cols = fechas.map(f => DIAS.indexOf(f) + 1);
+  const a = cols[0], b = cols.at(-1), tramos = [];
+  for (let i = 0; i < cols.length; i++) {
+    let j = i; while (cols[j + 1] === cols[j] + 1) j++;
+    if (j > i) tramos.push([cols[i], cols[j]]);
+    i = j;
+  }
+  const barra = (cl, x, y) => `<span class="${cl}" style="grid-column:${x}/${y + 1};--n:${y - x + 1}"></span>`;
+  return `<div class="recorrido" id="grupo-${e.g}" style="${color(e.c)}">
+    <div class="datos">${insignia(e.c)}<div>${enlace(e)}<div class="lugar">${esc(e.l)}</div><div class="fechas">${esc(resumenFechas(fechas, 6))}</div></div></div>
+    <div class="via">${barra('tramo', a, b)}${tramos.map(t => barra('seguido', ...t)).join('')}${fechas.map((f, i) => `<button type="button" class="estacion" style="grid-column:${cols[i]}" data-ir="${f}" aria-label="Ver ${sem(f)} ${num(f)} de ${mes(f)}" title="${sem(f)} ${num(f)} de ${mes(f)}"></button>`).join('')}</div></div>`;
+}
+function dibujarVarios() {
+  const visibles = GRUPOS.filter(g => g.some(pasa));
+  const corridos = visibles.filter(esCorrido);
+  const salteados = visibles.filter(g => !corridos.includes(g));
+  const regla = `<div class="regla"><span></span><div class="escala">${DIAS.map((d, i) => `<span class="${esFinde(d) ? 'finde' : ''}"><i>${i === 0 || num(d) === 1 ? mes(d).slice(0, 3) : sem(d)[0]}</i>${num(d)}</span>`).join('')}</div></div>`;
+  const seccion = (t, p, l) => l.length ? `<div class="seccion-varios"><h2>${t}</h2><p>${p}</p><div class="recorridos" style="--cols:${DIAS.length}">${regla}${l.map(recorrido).join('')}</div></div>` : '';
+  $('v-varios').innerHTML = visibles.length
+    ? seccion('Días seguidos', 'Festivales, ferias, muestras y shows que duran dos días o más.', corridos) +
+      seccion('Se repiten', 'Vuelven en distintas fechas. Tocá una para ver ese día completo.', salteados)
+    : sinResultados('de varios días');
+}
+
+/* ---------- Calendario ---------- */
+function dibujarCalendario(porDia) {
+  const meses = [...new Set(DIAS.map(d => d.slice(0, 7)))];
+  $('v-calendario').innerHTML = `<div class="meses">${meses.map(m => {
+    const dias = []; for (let d = `${m}-01`; d.startsWith(m); d = sumar(d, 1)) dias.push(d);
+    const semanaDe = d => sumar(d, -((aFecha(d).getUTCDay() + 6) % 7));
+    const primera = semanaDe(dias.find(d => DIAS.includes(d))), ultima = semanaDe(dias.findLast(d => DIAS.includes(d)));
+    const visibles = dias.filter(d => semanaDe(d) >= primera && semanaDe(d) <= ultima);
+    const hueco = (aFecha(visibles[0]).getUTCDay() + 6) % 7;
+    return `<div><h2>${mes(dias[0])[0].toUpperCase()}${mes(dias[0]).slice(1)} ${m.slice(0, 4)}</h2><div class="grilla">
+      ${['lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom'].map(s => `<span class="sem" aria-hidden="true">${s}</span>`).join('')}
+      ${visibles.map((d, i) => {
+        const pos = i === 0 ? ` style="grid-column-start:${hueco + 1}"` : '', l = porDia[d] || [];
+        if (!DIAS.includes(d) || !l.length) return `<div class="celda fuera"${pos}><span class="num">${num(d)}</span></div>`;
+        const cats = Object.keys(LINEAS).map(c => [c, l.filter(e => e.c === c).length]).filter(([, n]) => n);
+        return `<button type="button" class="celda${d === hoyBA ? ' hoy' : ''}"${pos} data-ir="${d}" aria-label="${sem(d)} ${num(d)} de ${mes(d)}, ${cuantos(l.length)}">
+          <span class="num">${num(d)}</span><span class="cant">${l.length} <span>${l.length === 1 ? 'evento' : 'eventos'}</span></span>
+          ${(l.length <= 2 ? l : l.filter(e => GRUPO_DE.has(e) && esCorrido(GRUPO_DE.get(e))).slice(0, 2)).map(e => `<span class="muestra" style="${color(e.c)}">${esc(e.t)}</span>`).join('')}
+          <span class="mezcla">${cats.map(([c, n]) => `<i style="${color(c)};flex:${n}"></i>`).join('')}</span></button>`;
+      }).join('')}</div></div>`;
+  }).join('')}</div>`;
+}
+
+function dibujarCartel() {
+  const l = OBRAS.filter(pasa);
+  $('v-cartel').innerHTML = l.length ? `<div class="encabezado-dia"><h2>Teatro en cartel</h2><span class="cuenta">${cuantos(l.length, 'obra', 'obras')}</span></div>
+    <p class="efemeride">Alternativa Teatral no publica las fechas en su listado. Entrá a cada obra para ver días y funciones.</p>
+    <ul class="lista obras">${l.map(e => `<li class="fila">${insignia(e.c)}<div>${enlace(e)}<div class="lugar">${esc(e.l)}</div></div></li>`).join('')}</ul>` : sinResultados('en cartel');
+}
+
+/* ---------- Estado y eventos ---------- */
+function dibujar() {
+  const porDia = {};
+  EVENTOS.filter(pasa).forEach(e => (porDia[e.f] ??= []).push(e));
+  document.querySelectorAll('#vistas button').forEach(b => b.toggleAttribute('aria-current', false) || (b.dataset.vista === estado.vista && b.setAttribute('aria-current', 'page')));
+  ['dia', 'varios', 'calendario', 'cartel'].forEach(v => { $(`v-${v}`).hidden = v !== estado.vista; });
+  $('limpiar').hidden = !hayFiltros();
+  if (estado.vista === 'dia') { dibujarDias(porDia); dibujarDia(porDia[estado.dia] || []); }
+  if (estado.vista === 'varios') dibujarVarios();
+  if (estado.vista === 'calendario') dibujarCalendario(porDia);
+  if (estado.vista === 'cartel') dibujarCartel();
+}
+function leerHash() {
+  const [v, d] = location.hash.slice(1).split('/');
+  estado.vista = ['varios', 'calendario', 'cartel'].includes(v) ? v : 'dia';
+  if (DIAS.includes(d)) estado.dia = d;
+  dibujar();
+  centrarDia();
+}
+function centrarDia() {
+  const t = $(`tab-${estado.dia}`), c = $('dias');
+  if (t) c.scrollLeft = t.offsetLeft - c.offsetLeft - (c.clientWidth - t.clientWidth) / 2;
+}
+function ir(vista, dia) {
+  const h = vista === 'dia' ? `#dia/${dia || estado.dia}` : `#${vista}`;
+  if (location.hash === h) leerHash(); else location.hash = h;
+}
+function quitarFiltros() {
+  estado.cats.clear(); estado.gratis = false; estado.texto = ''; $('buscar').value = '';
+  document.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', 'false'));
+  dibujar();
+}
+
+const usadas = new Set([...EVENTOS, ...OBRAS].map(e => e.c));
+$('chips').innerHTML = Object.keys(LINEAS).filter(c => usadas.has(c)).map(c => `<button type="button" class="chip" aria-pressed="false" data-cat="${esc(c)}" style="${color(c)}"><span class="linea" aria-hidden="true">${LINEAS[c][0]}</span>${LINEAS[c][3]}</button>`).join('');
+$('actualizado').textContent = `Actualizada el ${DATOS.actualizado}`;
+
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b) return;
+  const d = b.dataset;
+  if (d.vista) ir(d.vista);
+  else if (d.dia) { ir('dia', d.dia); }
+  else if (d.ir) { ir('dia', d.ir); scrollTo(0, 0); }
+  else if (d.ubicar) ubicar(+d.ubicar);
+  else if (d.grupo) { ir('varios'); setTimeout(() => $(`grupo-${d.grupo}`)?.scrollIntoView({ block: 'center' }), 60); }
+  else if (d.cat) { const si = !estado.cats.has(d.cat); estado.cats[si ? 'add' : 'delete'](d.cat); b.setAttribute('aria-pressed', si); dibujar(); }
+  else if ('limpiar' in d || b.id === 'limpiar') quitarFiltros();
+  else if (b.id === 'gratis') { estado.gratis = !estado.gratis; b.setAttribute('aria-pressed', estado.gratis); dibujar(); }
+  else if (b.id === 'alternar-mapa') verMapa(!$('cuerpo-dia').classList.contains('ver-mapa'));
+  else if (b.id === 'tema') { const t = document.documentElement.dataset.tema === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.tema = localStorage.theme = t; }
+});
+$('dias').addEventListener('keydown', ev => {
+  const paso = { ArrowRight: 1, ArrowLeft: -1 }[ev.key]; if (!paso) return;
+  const d = DIAS[DIAS.indexOf(estado.dia) + paso]; if (!d) return;
+  ev.preventDefault(); estado.dia = d; history.replaceState(null, '', `#dia/${d}`); leerHash(); $(`tab-${d}`).focus();
+});
+$('dias').addEventListener('wheel', ev => { if (!ev.shiftKey && Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { ev.currentTarget.scrollLeft += ev.deltaY; ev.preventDefault(); } }, { passive: false });
+let espera;
+$('buscar').addEventListener('input', ev => { clearTimeout(espera); espera = setTimeout(() => { estado.texto = plano(ev.target.value.trim()); dibujar(); }, 120); });
+addEventListener('hashchange', leerHash);
+leerHash();
+</script>
+</body>
+</html>

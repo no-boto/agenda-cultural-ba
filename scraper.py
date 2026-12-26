@@ -1,21 +1,18 @@
 """
-Agenda Cultural Semanal — Buenos Aires
----------------------------------------
-Scraper multi-fuente + geocodificador CABA + generador de web interactiva
-con Tailwind CSS, filtros en tiempo real y mapa interactivo Leaflet.
+Agenda Cultural — Buenos Aires
+------------------------------
+Scraper multi-fuente + geocodificador CABA. Los datos se insertan en plantilla.html,
+que los muestra por día, en línea de tiempo, en calendario y en mapa.
 """
 
 import os
 import re
-import html
 import json
 import time
-import hashlib
 import argparse
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from typing import Optional
 
 import requests
@@ -42,8 +39,6 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "es-AR,es;q=0.9,en;q=0.8",
 }
-
-DIAS_SEMANA = ("Lun", "Mar", "Mie", "Jue", "Vie", "Sab", "Dom")
 
 DIAS_NOMBRE_A_NUM = {
     "lunes": 0, "lun": 0,
@@ -216,12 +211,21 @@ def ahora_ba() -> datetime:
     return datetime.now(TZ_BA).replace(tzinfo=None)
 
 
+MAX_REINTENTOS = 3
+
+
 def fetch_soup(url: str, timeout: int = 20) -> BeautifulSoup:
     """
     Descarga una página y fuerza UTF-8 cuando el servidor omite charset,
     evitando caracteres corruptos (mojibake) como 'Â·' o 'dÃas'.
+    Si el sitio pide esperar (429), respeta Retry-After y reintenta.
     """
-    resp = requests.get(url, headers=HEADERS, timeout=timeout)
+    for _ in range(MAX_REINTENTOS):
+        resp = requests.get(url, headers=HEADERS, timeout=timeout)
+        if resp.status_code != 429:
+            break
+        espera = resp.headers.get("Retry-After", "")
+        time.sleep(min(int(espera) if espera.isdigit() else 10, 60) + 1)
     resp.raise_for_status()
     content_type = resp.headers.get("Content-Type", "").lower()
     if "charset=" not in content_type:
@@ -240,8 +244,8 @@ def limpiar_lugar(texto: str) -> str:
     """Limpia nombres de salas/lugares y descarta basura como '.', '-', 'CABA' suelto."""
     if not texto:
         return ""
-    s = re.sub(r"\s+", " ", texto).strip(" ·|-•,.;:")
-    s = re.sub(r",?\s*(?:CABA|Capital Federal|Ciudad Autónoma de Buenos Aires|Buenos Aires|Argentina)$", "", s, flags=re.I).strip(" ·|-•,.;:")
+    s = re.sub(r"\s+", " ", texto).strip(" ·|-•,.;:/")
+    s = re.sub(r",?\s*(?:CABA|Capital Federal|Ciudad Autónoma de Buenos Aires|Buenos Aires|Argentina)$", "", s, flags=re.I).strip(" ·|-•,.;:/")
     # Si solo contiene signos de puntuación o tiene menos de 2 letras/números, descartar
     if len(re.sub(r"[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ]", "", s)) < 2:
         return ""
@@ -390,7 +394,7 @@ def _dias_de_semana(texto_norm: str) -> set[int]:
     return dias
 
 
-def _primer_dia_de_texto_fecha(texto: str, hoy: datetime) -> Optional[datetime]:
+def _primer_dia_de_texto_fecha(texto: str, hoy: datetime, relativas: bool = True) -> Optional[datetime]:
     """
     Parsea fechas y rangos en español. Las fechas explícitas tienen prioridad sobre
     los días recurrentes, y estos sobre 'hoy' / 'mañana':
@@ -398,12 +402,22 @@ def _primer_dia_de_texto_fecha(texto: str, hoy: datetime) -> Optional[datetime]:
       - 'Viernes 4, sábado 5 y domingo 6 de diciembre', '4 y 5 de diciembre', '8 de mayo'
       - 'Desde el 21 de enero. Jueves a sábados' (ya estrenado: próximo día de función)
       - 'Jueves a domingos', 'Todos los viernes', 'Sábados por la mañana'
-      - 'HOY', 'MAÑANA'
+      - 'HOY', 'MAÑANA' (se ignoran con relativas=False)
     """
     if not texto:
         return None
-    norm = _sin_acentos(texto)
+    # "viernes 4 al domingo 6 de diciembre" -> "4 al 6 de diciembre"
+    norm = re.sub(rf"\b{_RE_DIA_SEMANA}\s+(?=\d)", "", _sin_acentos(texto))
     hoy_base = hoy.replace(hour=0, minute=0, second=0, microsecond=0)
+    dias = _dias_de_semana(norm)
+
+    def primer_dia_del_rango(ini: datetime, fin: datetime) -> datetime:
+        dia = max(ini, hoy_base)
+        while dia <= fin:
+            if not dias or dia.weekday() in dias:
+                return dia
+            dia += timedelta(days=1)
+        return ini
 
     # 1) Rango entre dos meses: "del 28 de noviembre al 6 de diciembre"
     m = re.search(r"(\d{1,2})\s+de\s+([a-z]+)\s+(?:al|hasta(?:\s+el)?)\s+(\d{1,2})\s+de\s+([a-z]+)", norm)
@@ -411,9 +425,11 @@ def _primer_dia_de_texto_fecha(texto: str, hoy: datetime) -> Optional[datetime]:
         d1, mes1, d2, mes2 = int(m.group(1)), MESES[m.group(2)], int(m.group(3)), MESES[m.group(4)]
         try:
             for anio in (hoy_base.year - 1, hoy_base.year):
-                if datetime(anio, mes1, d1) <= hoy_base <= datetime(anio + (mes2 < mes1), mes2, d2):
-                    return hoy_base
-            return _fecha_cercana(d1, mes1, hoy_base)
+                ini, fin = datetime(anio, mes1, d1), datetime(anio + (mes2 < mes1), mes2, d2)
+                if ini <= hoy_base <= fin:
+                    return primer_dia_del_rango(ini, fin)
+            ini = _fecha_cercana(d1, mes1, hoy_base)
+            return primer_dia_del_rango(ini, datetime(ini.year + (mes2 < mes1), mes2, d2))
         except ValueError:
             pass
 
@@ -428,8 +444,8 @@ def _primer_dia_de_texto_fecha(texto: str, hoy: datetime) -> Optional[datetime]:
             except ValueError:
                 continue
         if fechas:
-            if "al" in m.group(1) and fechas[0] <= hoy_base <= fechas[-1]:
-                return hoy_base
+            if "al" in m.group(1) and len(fechas) >= 2:
+                return primer_dia_del_rango(fechas[0], fechas[-1])
             ya_estreno = fechas[0] < hoy_base and bool(
                 re.search(r"(?:desde\s+el|a\s+partir\s+del)\s*$", norm[:m.start()])
             )
@@ -437,18 +453,30 @@ def _primer_dia_de_texto_fecha(texto: str, hoy: datetime) -> Optional[datetime]:
                 return next((f for f in fechas if f >= hoy_base), fechas[0])
 
     # 3) Días recurrentes: "Jueves a domingos", "Viernes y sábados"
-    dias = _dias_de_semana(norm)
     for offset in range(7):
         candidata = hoy_base + timedelta(days=offset)
         if candidata.weekday() in dias:
             return candidata
 
     # 4) Relativas. "por la mañana" es un momento del día, no el día siguiente
-    if ya_estreno or re.search(r"\bhoy\b", norm):
+    if ya_estreno or (relativas and re.search(r"\bhoy\b", norm)):
         return hoy_base
-    if re.search(r"(?<!\bla )\bmanana\b", norm):
+    if relativas and re.search(r"(?<!\bla )\bmanana\b", norm):
         return hoy_base + timedelta(days=1)
     return None
+
+
+def expandir_fechas(eventos: list["Evento"], hoy: datetime, dias: int) -> list["Evento"]:
+    """Convierte 'del 4 al 8 de enero' o 'sábados y domingos' en una función por cada día del período."""
+    hoy = hoy.replace(hour=0, minute=0, second=0, microsecond=0)
+    ventana = [hoy + timedelta(days=n) for n in range(dias + 1)]
+    resultado = []
+    for ev in eventos:
+        fechas = [
+            d for d in ventana if _primer_dia_de_texto_fecha(ev.fecha_texto, d, relativas=False) == d
+        ] if ev.fecha_texto else []
+        resultado += [replace(ev, fecha=d) for d in fechas] or [ev]
+    return resultado
 
 
 def _texto_de(nodo, selector: str) -> str:
@@ -544,8 +572,12 @@ def _aplicar_ficha_pogo(ev: Evento, soup: BeautifulSoup) -> None:
     ev.categoria = POGO_CATEGORIAS.get(datos["@type"]) or normalizar_categoria("", ev.titulo)
 
 
+# pogo.ar corta las ráfagas de más de unas 30 fichas con un 429
+PAUSA_POGO = 0.5
+
+
 def fetch_pogo_finde(dias: int = 7) -> list[Evento]:
-    """Listados de CABA en pogo.ar, con la ficha de cada evento que entra en la semana."""
+    """Listados de CABA en pogo.ar, con la ficha de cada evento del período."""
     por_url: dict[str, Evento] = {}
     errores = []
     for url in ("https://pogo.ar/ciudad/caba/este-finde/", "https://pogo.ar/ciudad/caba/"):
@@ -560,17 +592,15 @@ def fetch_pogo_finde(dias: int = 7) -> list[Evento]:
     eventos = list(por_url.values())
     a_completar = filtrar_semana(eventos, dias) + [e for e in eventos if not e.fecha]
 
-    def completar(ev: Evento) -> bool:
+    fallidas = []
+    for ev in a_completar:
         try:
             _aplicar_ficha_pogo(ev, fetch_soup(ev.url, timeout=12))
-            return True
-        except Exception:
-            return False
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        fallidas = list(pool.map(completar, a_completar)).count(False)
+        except Exception as exc:
+            fallidas.append(exc)
+        time.sleep(PAUSA_POGO)
     if fallidas:
-        print(f"[aviso] pogo: {fallidas} de {len(a_completar)} fichas no se pudieron leer")
+        print(f"[aviso] pogo: {len(fallidas)} de {len(a_completar)} fichas no se pudieron leer ({fallidas[0]})")
     return eventos
 
 
@@ -710,7 +740,7 @@ def fetch_gcba(paginas: int = 3) -> list[Evento]:
                     titulo=titulo[:130],
                     fuente="buenosaires.gob.ar",
                     categoria=normalizar_categoria(texto_bloque.split(titulo)[0], titulo, "buenosaires.gob.ar"),
-                    fecha_texto=texto_bloque[:80],
+                    fecha_texto=" | ".join(re.findall(r"[^|]*\d\s+de\s+(?:" + "|".join(MESES) + r")\b[^|]*", texto_bloque)).strip(),
                     fecha=fecha,
                     horario=horario,
                     lugar=lugar,
@@ -955,15 +985,7 @@ def fetch_alternativa_teatral(terminos: list[str] | None = None) -> list[Evento]
 # Geocodificación de eventos en CABA para el mapa interactivo
 # ---------------------------------------------------------------------------
 
-def _jitter_coords(lat: float, lng: float, seed_str: str, radio: float = 0.0022) -> tuple[float, float]:
-    """Aplica un desplazamiento determinístico mínimo para evitar superposición exacta de pines."""
-    h = hashlib.md5(seed_str.encode("utf-8")).hexdigest()
-    dx = ((int(h[:4], 16) / 65535.0) - 0.5) * 2 * radio
-    dy = ((int(h[4:8], 16) / 65535.0) - 0.5) * 2 * radio
-    return round(lat + dx, 6), round(lng + dy, 6)
-
-
-MAX_CONSULTAS_NOMINATIM = 40
+MAX_CONSULTAS_NOMINATIM = 90
 
 
 def _consultar_nominatim(consulta: str) -> Optional[tuple[float, float]]:
@@ -1033,13 +1055,13 @@ def geocodificar_eventos(eventos: list[Evento], cache_path: str = "geocode_cache
             coords = cache.get(clave_cache)
 
         if coords:
-            ev.lat, ev.lng = _jitter_coords(coords[0], coords[1], ev.titulo, radio=0.0004)
+            ev.lat, ev.lng = coords[0], coords[1]
             ev.ubicacion_aprox = False
             continue
 
         for barrio, (lat, lng) in BARRIOS_CABA.items():
             if _contiene_nombre(f"{ev.lugar} {ev.direccion}", barrio):
-                ev.lat, ev.lng = _jitter_coords(lat, lng, ev.titulo, radio=0.0035)
+                ev.lat, ev.lng = lat, lng
                 ev.ubicacion_aprox = True
                 break
 
@@ -1094,689 +1116,77 @@ def filtrar_semana(eventos: list[Evento], dias: int = 7) -> list[Evento]:
     return [e for e in eventos if e.fecha and hoy <= e.fecha <= limite]
 
 
-def formato_dia_es(fecha: datetime) -> str:
-    """Devuelve 'Lun 01/12' usando exclusivamente abreviaturas en español."""
-    return f"{DIAS_SEMANA[fecha.weekday()]} {fecha.strftime('%d/%m')}"
+def agrupar_varios_dias(eventos: list[Evento]) -> list[list[Evento]]:
+    """Junta las funciones de un mismo evento (título y sala) que ocurre en dos o más fechas."""
+    grupos: dict[tuple[str, str], list[Evento]] = {}
+    for e in eventos:
+        grupos.setdefault((e.clave_titulo(), _sin_acentos(e.lugar)), []).append(e)
+    return [g for g in grupos.values() if len({e.fecha for e in g}) > 1]
 
 
-def _badge_categoria_clase(cat: str) -> str:
-    estilos = {
-        "Música y Recitales": "bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30",
-        "Fiestas y Electrónica": "bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-500/30",
-        "Teatro y Artes Escénicas": "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
-        "Arte y Exposiciones": "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
-        "Cine y Audiovisual": "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
-        "Ferias y Gastronomía": "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30",
-        "Charlas, Talleres y Literatura": "bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30",
+def _url_segura(url: str) -> str:
+    return url if re.match(r"https?://", url or "", re.I) else ""
+
+
+def _evento_para_pagina(e: Evento) -> dict:
+    """Versión compacta del evento para el JSON embebido en la página; omite lo vacío."""
+    datos = {
+        "t": e.titulo,
+        "f": e.fecha.strftime("%Y-%m-%d") if e.fecha else "",
+        "h": e.horario,
+        "l": limpiar_lugar(e.lugar),
+        "d": e.direccion,
+        "c": e.categoria or "Cultura y Paseos",
+        "p": "" if e.gratis else e.precio,
+        "gratis": e.gratis,
+        "u": _url_segura(e.url),
+        "w": e.fuente,
+        "la": e.lat,
+        "lo": e.lng,
+        "aprox": e.ubicacion_aprox,
     }
-    return estilos.get(cat, "bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30")
-
-
-def _render_tarjeta_evento(e: Evento, dia_iso: str, idx: int) -> str:
-    titulo_esc = html.escape(e.titulo, quote=True)
-    lugar_limpio = limpiar_lugar(e.lugar)
-    lugar_esc = html.escape(lugar_limpio, quote=True)
-    fuente_esc = html.escape(e.fuente, quote=True)
-    cat_esc = html.escape(e.categoria or "Cultura y Paseos", quote=True)
-    precio_esc = html.escape(e.precio, quote=True)
-    url_esc = html.escape(e.url or "#", quote=True)
-    search_blob = html.escape(
-        f"{e.titulo} {lugar_limpio} {e.fuente} {e.categoria}".lower(),
-        quote=True,
-    )
-
-    dia_label = formato_dia_es(e.fecha) if e.fecha else "En cartel"
-    horario_html = (
-        f'<span class="text-sm font-bold text-sky-600 dark:text-sky-400">{html.escape(e.horario)} hs</span>'
-        if e.horario else
-        '<span class="text-xs font-medium text-slate-400 dark:text-slate-500">Consultar hr</span>'
-    )
-
-    gratis_html = (
-        '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold '
-        'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">GRATIS</span>'
-        if e.gratis else ""
-    )
-
-    precio_html = (
-        f'<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold '
-        f'bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">{precio_esc}</span>'
-        if e.precio and not e.gratis else ""
-    )
-
-    lugar_html = (
-        f'<span class="inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-400">'
-        f'<svg class="w-3.5 h-3.5 shrink-0 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">'
-        f'<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>'
-        f'<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg>'
-        f'{lugar_esc}</span>'
-        if lugar_limpio else ""
-    )
-
-    cat_clase = _badge_categoria_clase(e.categoria)
-    boton_mapa = (
-        f'<button type="button" onclick="verEnMapa({idx}); event.stopPropagation();" '
-        f'class="relative z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium '
-        f'bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 transition"><span>Mapa</span></button>'
-        if e.lat is not None else ""
-    )
-
-    return f"""
-    <article class="evento-card group relative rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm hover:shadow-md hover:border-sky-400/60 dark:hover:border-sky-500/50 transition-all duration-150"
-       data-idx="{idx}"
-       data-dia="{dia_iso}"
-       data-fuente="{fuente_esc}"
-       data-categoria="{cat_esc}"
-       data-gratis="{'1' if e.gratis else '0'}"
-       data-search="{search_blob}">
-      <div class="flex items-start gap-3.5">
-        <div class="flex flex-col items-center justify-center min-w-[76px] px-2.5 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/60 dark:border-slate-700/60 text-center shrink-0">
-          <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{dia_label}</span>
-          {horario_html}
-        </div>
-        <div class="flex-1 min-w-0">
-          <div class="flex items-start justify-between gap-2">
-            <a href="{url_esc}" target="_blank" rel="noopener noreferrer"
-               class="text-base font-semibold text-slate-900 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors leading-snug after:absolute after:inset-0">
-              {titulo_esc}
-            </a>
-            <svg class="w-4 h-4 shrink-0 text-slate-400 group-hover:text-sky-500 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform mt-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
-            </svg>
-          </div>
-          <div class="mt-1.5 flex flex-wrap items-center gap-2">
-            {lugar_html}
-            {gratis_html}
-            {precio_html}
-          </div>
-          <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border {cat_clase}">
-                {cat_esc}
-              </span>
-              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                {fuente_esc}
-              </span>
-            </div>
-            {boton_mapa}
-          </div>
-        </div>
-      </div>
-    </article>"""
-
-
-def generar_html(eventos: list[Evento], dias: int, obras_sin_fecha: list[Evento] | None = None) -> str:
-    hoy = ahora_ba()
-    eventos_ordenados = sorted(
-        eventos,
-        key=lambda e: (e.fecha or hoy, e.horario or "99:99", e.titulo.lower()),
-    )
-    tope_obras = obras_sin_fecha[:40] if obras_sin_fecha else []
-    todos_eventos = list(eventos_ordenados) + tope_obras
-
-    # Geocodificar todos los eventos a mostrar
-    geocodificar_eventos(todos_eventos)
-
-    # Asignar índice único a cada evento para vincular tarjeta <-> pin del mapa
-    idx_map = {id(ev): i for i, ev in enumerate(todos_eventos)}
-
-    # Agrupar eventos con fecha por día calendario
-    grupos_por_dia: dict[str, dict] = {}
-    for e in eventos_ordenados:
-        if not e.fecha:
-            continue
-        dia_iso = e.fecha.strftime("%Y-%m-%d")
-        if dia_iso not in grupos_por_dia:
-            efem_list = efemeride_del_dia(e.fecha, cantidad=1)
-            grupos_por_dia[dia_iso] = {
-                "fecha": e.fecha,
-                "label": formato_dia_es(e.fecha),
-                "efemeride": efem_list[0] if efem_list else "",
-                "eventos": [],
-            }
-        grupos_por_dia[dia_iso]["eventos"].append(e)
-
-    # Efemérides argentinas destacadas de hoy
-    efemerides_hoy = efemeride_del_dia(hoy, cantidad=2)
-    efemeride_hoy_html = ""
-    if efemerides_hoy:
-        items_ef = "".join(
-            f'<li class="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">• {html.escape(line)}</li>'
-            for line in efemerides_hoy
-        )
-        efemeride_hoy_html = f"""
-        <div class="mt-4 rounded-2xl bg-gradient-to-r from-sky-500/10 via-indigo-500/10 to-violet-500/10 border border-sky-500/20 p-4">
-          <div class="flex items-center justify-between gap-2 mb-1.5">
-            <span class="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
-              Efemérides Argentinas · {formato_dia_es(hoy)}
-            </span>
-            <span class="text-[11px] text-slate-500 dark:text-slate-400">Wikipedia / Archivo AR</span>
-          </div>
-          <ul class="space-y-1">{items_ef}</ul>
-        </div>"""
-
-    fuentes_unicas = sorted({e.fuente for e in todos_eventos if e.fuente})
-    categorias_unicas = sorted({e.categoria or "Cultura y Paseos" for e in todos_eventos})
-
-    pills_dias = [
-        '<button type="button" data-dia-btn="ALL" class="dia-pill active px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-sky-600 text-white shadow-sm transition">Todos los días</button>'
-    ]
-    for dia_iso, info in grupos_por_dia.items():
-        pills_dias.append(
-            f'<button type="button" data-dia-btn="{dia_iso}" class="dia-pill px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-sky-400 transition">'
-            f'{info["label"]} <span class="opacity-65">({len(info["eventos"])})</span></button>'
-        )
-    if tope_obras:
-        pills_dias.append(
-            f'<button type="button" data-dia-btn="sin-fecha" class="dia-pill px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-sky-400 transition">'
-            f'En cartel <span class="opacity-65">({len(tope_obras)})</span></button>'
-        )
-
-    opts_fuentes = ['<option value="ALL">Todas las webs (' + str(len(fuentes_unicas)) + ')</option>'] + [
-        f'<option value="{html.escape(f, quote=True)}">{html.escape(f)}</option>'
-        for f in fuentes_unicas
-    ]
-    opts_categorias = ['<option value="ALL">Todos los tipos (' + str(len(categorias_unicas)) + ')</option>'] + [
-        f'<option value="{html.escape(c, quote=True)}">{html.escape(c)}</option>'
-        for c in categorias_unicas
-    ]
-
-    secciones_dias = []
-    for dia_iso, info in grupos_por_dia.items():
-        tarjetas_html = "\n".join(_render_tarjeta_evento(e, dia_iso, idx_map[id(e)]) for e in info["eventos"])
-        ef_dia_html = (
-            f'<p class="mt-1 text-xs text-slate-500 dark:text-slate-400 italic">{html.escape(info["efemeride"])}</p>'
-            if info["efemeride"] else ""
-        )
-        secciones_dias.append(f"""
-        <section class="dia-grupo mb-8" data-dia="{dia_iso}">
-          <div class="mb-3 pb-2 border-b border-slate-200 dark:border-slate-800">
-            <div class="flex items-center justify-between">
-              <h2 class="text-lg font-bold text-slate-900 dark:text-white tracking-tight">{info["label"]}</h2>
-              <span class="dia-contador text-xs font-medium px-2.5 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-400">{len(info["eventos"])} eventos</span>
-            </div>
-            {ef_dia_html}
-          </div>
-          <div class="space-y-3">
-            {tarjetas_html}
-          </div>
-        </section>""")
-
-    seccion_sin_fecha = ""
-    if tope_obras:
-        tarjetas_obras = "\n".join(_render_tarjeta_evento(o, "sin-fecha", idx_map[id(o)]) for o in tope_obras)
-        seccion_sin_fecha = f"""
-        <section class="dia-grupo mt-10 mb-8" data-dia="sin-fecha">
-          <div class="mb-3 pb-2 border-b border-slate-200 dark:border-slate-800">
-            <div class="flex items-center justify-between">
-              <h2 class="text-lg font-bold text-slate-900 dark:text-white tracking-tight">En cartelera (sin fecha puntual)</h2>
-              <span class="dia-contador text-xs font-medium px-2.5 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-400">{len(tope_obras)} obras</span>
-            </div>
-            <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Teatro independiente — consultar días y funciones en cada enlace.</p>
-          </div>
-          <div class="space-y-3">
-            {tarjetas_obras}
-          </div>
-        </section>"""
-
-    # Serializar datos de mapa para JavaScript (escapando </ para seguridad dentro de <script>)
-    eventos_mapa_json = []
-    for i, e in enumerate(todos_eventos):
-        dia_iso = e.fecha.strftime("%Y-%m-%d") if e.fecha else "sin-fecha"
-        dia_lbl = formato_dia_es(e.fecha) if e.fecha else "En cartel"
-        eventos_mapa_json.append({
-            "idx": i,
-            "titulo": e.titulo,
-            "dia": dia_iso,
-            "diaLabel": dia_lbl,
-            "horario": f"{e.horario} hs" if e.horario else "Consultar hr",
-            "lugar": limpiar_lugar(e.lugar) or "CABA",
-            "fuente": e.fuente,
-            "categoria": e.categoria or "Cultura y Paseos",
-            "gratis": e.gratis,
-            "precio": e.precio,
-            "url": e.url or "#",
-            "lat": e.lat,
-            "lng": e.lng,
-            "aprox": e.ubicacion_aprox,
-        })
-    mapa_json_str = json.dumps(eventos_mapa_json, ensure_ascii=False).replace("</", "<\\/")
-
-    total_inicial = len(todos_eventos)
-    total_mapa = sum(e.lat is not None for e in todos_eventos)
-
-    return f"""<!doctype html>
-<html lang="es" class="scroll-smooth">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agenda Cultural — Buenos Aires</title>
-<script src="https://cdn.tailwindcss.com"></script>
-<script>
-  tailwind.config = {{
-    darkMode: 'class',
-    theme: {{
-      extend: {{
-        fontFamily: {{
-          sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
-        }}
-      }}
-    }}
-  }};
-  if (localStorage.theme === 'dark' || (!('theme' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches)) {{
-    document.documentElement.classList.add('dark');
-  }}
-</script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<style>
-  .no-scrollbar::-webkit-scrollbar {{ display: none; }}
-  .no-scrollbar {{ -ms-overflow-style: none; scrollbar-width: none; }}
-  .leaflet-popup-content-wrapper {{ border-radius: 14px; padding: 2px; }}
-  .leaflet-popup-content {{ margin: 10px 12px; font-family: 'Inter', system-ui, sans-serif; }}
-  html.dark .leaflet-tile-pane {{
-    filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
-  }}
-</style>
-</head>
-<body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased min-h-screen">
-
-  <!-- Header Sticky -->
-  <header class="sticky top-0 z-30 backdrop-blur-md bg-slate-50/85 dark:bg-slate-950/85 border-b border-slate-200/80 dark:border-slate-800/80">
-    <div class="max-w-4xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
-      <div>
-        <div class="flex items-center gap-2">
-          <h1 class="text-lg sm:text-xl font-extrabold tracking-tight bg-gradient-to-r from-sky-600 to-indigo-600 dark:from-sky-400 dark:to-indigo-400 bg-clip-text text-transparent">
-            Agenda Cultural BA
-          </h1>
-          <span class="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20">
-            CABA
-          </span>
-        </div>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          Próximos {dias} días · Actualizado {hoy.strftime('%d/%m/%Y %H:%M')} ART
-        </p>
-      </div>
-
-      <button id="theme-toggle" type="button" aria-label="Cambiar tema"
-        class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-sky-400 transition">
-        <svg id="icon-sun" class="w-4 h-4 hidden dark:block" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"/>
-        </svg>
-        <svg id="icon-moon" class="w-4 h-4 block dark:hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/>
-        </svg>
-      </button>
-    </div>
-  </header>
-
-  <main class="max-w-4xl mx-auto px-4 pb-16">
-    {efemeride_hoy_html}
-
-    <!-- Panel de Filtros -->
-    <section class="mt-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3.5">
-      <!-- Buscador -->
-      <div class="relative">
-        <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
-        </svg>
-        <input id="filtro-texto" type="search" placeholder="Buscar artista, obra, sala, barrio o palabra clave..."
-          class="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:border-sky-500 transition">
-      </div>
-
-      <!-- Pills de Días -->
-      <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-        {''.join(pills_dias)}
-      </div>
-
-      <!-- Selectores Web, Tipo de Evento y Gratis -->
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-        <select id="filtro-categoria" aria-label="Filtrar por tipo de evento"
-          class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500">
-          {''.join(opts_categorias)}
-        </select>
-
-        <select id="filtro-fuente" aria-label="Filtrar por web fuente"
-          class="w-full px-3 py-2 text-xs sm:text-sm rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500">
-          {''.join(opts_fuentes)}
-        </select>
-
-        <button id="filtro-gratis" type="button" aria-pressed="false"
-          class="w-full px-3 py-2 text-xs sm:text-sm font-medium rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400 transition flex items-center justify-center gap-1.5">
-          <span>Solo eventos gratis</span>
-        </button>
-      </div>
-
-      <!-- Barra de estado + selector de vista Mapa / Lista -->
-      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-500 dark:text-slate-400">
-        <div class="flex items-center gap-3">
-          <span id="contador-global">Mostrando {total_inicial} de {total_inicial} eventos</span>
-          <button id="limpiar-filtros" type="button" class="hidden font-semibold text-sky-600 dark:text-sky-400 hover:underline">
-            Limpiar filtros
-          </button>
-        </div>
-
-        <div class="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200/70 dark:border-slate-700/70">
-          <button type="button" data-vista="ambos" class="vista-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 text-sky-600 dark:text-sky-400 shadow-sm">
-            Mapa + Lista
-          </button>
-          <button type="button" data-vista="mapa" class="vista-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-            Solo Mapa
-          </button>
-          <button type="button" data-vista="lista" class="vista-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-            Solo Lista
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <!-- Mapa Interactivo Sincronizado con Filtros -->
-    <section id="seccion-mapa" class="mt-5 rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
-      <div class="px-4 py-2.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-xs">
-        <span class="font-semibold text-slate-700 dark:text-slate-200">Mapa interactivo CABA (eventos filtrados)</span>
-        <span id="contador-mapa" class="text-slate-500 dark:text-slate-400">{total_mapa} ubicaciones</span>
-      </div>
-      <div id="mapa-caba" class="w-full h-[320px] sm:h-[380px] z-10"></div>
-    </section>
-
-    <!-- Listado de Eventos -->
-    <div id="contenedor-eventos" class="mt-6">
-      {''.join(secciones_dias) if secciones_dias else '<p class="text-sm text-slate-500 py-8 text-center">No se encontraron eventos programados para esta semana.</p>'}
-      {seccion_sin_fecha}
-    </div>
-
-    <!-- Estado vacío al filtrar -->
-    <div id="sin-resultados" class="hidden text-center py-14 px-4">
-      <p class="text-base font-semibold text-slate-700 dark:text-slate-300">No hay eventos que coincidan con esos filtros</p>
-      <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Probá cambiando el día, la web o limpiando la búsqueda.</p>
-      <button type="button" onclick="resetearFiltros()" class="mt-4 px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold hover:bg-sky-500 transition">
-        Restablecer filtros
-      </button>
-    </div>
-  </main>
-
-  <footer class="border-t border-slate-200 dark:border-slate-800/80 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-    Agenda Cultural Buenos Aires · Mapa por OpenStreetMap · Efemérides por Wikipedia (CC BY-SA)
-  </footer>
-
-<script>
-  const EVENTOS_DATA = {mapa_json_str};
-
-  const estado = {{
-    dia: 'ALL',
-    fuente: 'ALL',
-    categoria: 'ALL',
-    gratis: false,
-    texto: '',
-    vista: 'ambos',
-  }};
-
-  const tarjetas = Array.from(document.querySelectorAll('.evento-card'));
-  const grupos = Array.from(document.querySelectorAll('.dia-grupo'));
-  const diaBtns = Array.from(document.querySelectorAll('.dia-pill'));
-  const vistaBtns = Array.from(document.querySelectorAll('.vista-btn'));
-  const selFuente = document.getElementById('filtro-fuente');
-  const selCategoria = document.getElementById('filtro-categoria');
-  const btnGratis = document.getElementById('filtro-gratis');
-  const inputTexto = document.getElementById('filtro-texto');
-  const contadorGlobal = document.getElementById('contador-global');
-  const contadorMapa = document.getElementById('contador-mapa');
-  const btnLimpiar = document.getElementById('limpiar-filtros');
-  const boxSinResultados = document.getElementById('sin-resultados');
-  const seccionMapa = document.getElementById('seccion-mapa');
-  const contenedorEventos = document.getElementById('contenedor-eventos');
-
-  // Inicializar Mapa Leaflet (OpenStreetMap sin API Key)
-  const map = L.map('mapa-caba', {{ scrollWheelZoom: false }}).setView([-34.6037, -58.3816], 12);
-  L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    maxZoom: 19
-  }}).addTo(map);
-
-  const markersLayer = L.layerGroup().addTo(map);
-  const markersByIdx = {{}};
-
-  function colorPorCategoria(cat) {{
-    if (cat.includes('Música')) return '#8b5cf6';
-    if (cat.includes('Fiestas')) return '#d946ef';
-    if (cat.includes('Teatro')) return '#f59e0b';
-    if (cat.includes('Arte')) return '#0ea5e9';
-    if (cat.includes('Cine')) return '#f43f5e';
-    if (cat.includes('Ferias')) return '#f97316';
-    return '#10b981';
-  }}
-
-  function escapeHtml(str) {{
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }}
-
-  // Crear marcadores para todos los eventos
-  EVENTOS_DATA.forEach(ev => {{
-    if (ev.lat == null || ev.lng == null) return;
-    const color = colorPorCategoria(ev.categoria);
-    const marker = L.circleMarker([ev.lat, ev.lng], {{
-      radius: 8,
-      fillColor: color,
-      color: '#ffffff',
-      weight: 2,
-      opacity: 1,
-      fillOpacity: 0.9
-    }});
-
-    const badgePrecio = ev.gratis
-      ? '<span style="background:#10b981;color:#fff;padding:1px 6px;border-radius:99px;font-size:10px;font-weight:700;">GRATIS</span>'
-      : (ev.precio ? `<span style="background:#f59e0b;color:#fff;padding:1px 6px;border-radius:99px;font-size:10px;font-weight:700;">${{escapeHtml(ev.precio)}}</span>` : '');
-
-    const notaAprox = ev.aprox ? '<div style="font-size:10px;color:#94a3b8;margin-top:2px;">* Ubicación aproximada en CABA</div>' : '';
-
-    marker.bindPopup(`
-      <div style="min-width:200px;max-width:260px;">
-        <div style="font-size:11px;font-weight:700;color:#0284c7;margin-bottom:2px;">
-          ${{escapeHtml(ev.diaLabel)}} · ${{escapeHtml(ev.horario)}}
-        </div>
-        <div style="font-size:13px;font-weight:700;color:#0f172a;line-height:1.3;margin-bottom:4px;">
-          ${{escapeHtml(ev.titulo)}}
-        </div>
-        <div style="font-size:11px;color:#475569;margin-bottom:6px;">
-          📍 ${{escapeHtml(ev.lugar)}} ${{badgePrecio}}
-        </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <span style="font-size:10px;color:#64748b;">${{escapeHtml(ev.fuente)}}</span>
-          <a href="${{escapeHtml(ev.url)}}" target="_blank" rel="noopener noreferrer"
-             style="background:#0284c7;color:#fff;text-decoration:none;padding:4px 10px;border-radius:8px;font-size:11px;font-weight:600;">
-            Ir a fuente ↗
-          </a>
-        </div>
-        ${{notaAprox}}
-      </div>
-    `);
-    markersByIdx[ev.idx] = marker;
-  }});
-
-  function verEnMapa(idx) {{
-    const marker = markersByIdx[idx];
-    if (!marker) return;
-    if (estado.vista === 'lista') {{
-      cambiarVista('ambos');
-    }}
-    seccionMapa.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
-    setTimeout(() => {{
-      map.invalidateSize();
-      map.setView(marker.getLatLng(), 15, {{ animate: true }});
-      marker.openPopup();
-    }}, 250);
-  }}
-
-  function cambiarVista(nuevaVista) {{
-    estado.vista = nuevaVista;
-    vistaBtns.forEach(b => {{
-      const activa = b.dataset.vista === nuevaVista;
-      b.classList.toggle('bg-white', activa);
-      b.classList.toggle('dark:bg-slate-900', activa);
-      b.classList.toggle('text-sky-600', activa);
-      b.classList.toggle('dark:text-sky-400', activa);
-      b.classList.toggle('shadow-sm', activa);
-      b.classList.toggle('text-slate-600', !activa);
-      b.classList.toggle('dark:text-slate-400', !activa);
-    }});
-
-    seccionMapa.classList.toggle('hidden', nuevaVista === 'lista');
-    contenedorEventos.classList.toggle('hidden', nuevaVista === 'mapa');
-    const mapDiv = document.getElementById('mapa-caba');
-    mapDiv.style.height = nuevaVista === 'mapa' ? '520px' : '340px';
-    setTimeout(() => map.invalidateSize(), 100);
-  }}
-
-  vistaBtns.forEach(btn => {{
-    btn.addEventListener('click', () => cambiarVista(btn.dataset.vista));
-  }});
-
-  // Toggle Dark / Light Mode
-  document.getElementById('theme-toggle').addEventListener('click', () => {{
-    const isDark = document.documentElement.classList.toggle('dark');
-    localStorage.theme = isDark ? 'dark' : 'light';
-  }});
-
-  function aplicarFiltros() {{
-    let visiblesTotal = 0;
-    markersLayer.clearLayers();
-    const boundsPts = [];
-
-    tarjetas.forEach(card => {{
-      const matchDia = estado.dia === 'ALL' || card.dataset.dia === estado.dia;
-      const matchFuente = estado.fuente === 'ALL' || card.dataset.fuente === estado.fuente;
-      const matchCat = estado.categoria === 'ALL' || card.dataset.categoria === estado.categoria;
-      const matchGratis = !estado.gratis || card.dataset.gratis === '1';
-      const matchTexto = !estado.texto || card.dataset.search.includes(estado.texto);
-
-      const visible = matchDia && matchFuente && matchCat && matchGratis && matchTexto;
-      card.classList.toggle('hidden', !visible);
-
-      if (visible) {{
-        visiblesTotal++;
-        const idx = Number(card.dataset.idx);
-        const mk = markersByIdx[idx];
-        if (mk) {{
-          markersLayer.addLayer(mk);
-          boundsPts.push(mk.getLatLng());
-        }}
-      }}
-    }});
-
-    grupos.forEach(grupo => {{
-      const visiblesEnGrupo = grupo.querySelectorAll('.evento-card:not(.hidden)').length;
-      grupo.classList.toggle('hidden', visiblesEnGrupo === 0);
-      const badge = grupo.querySelector('.dia-contador');
-      if (badge) {{
-        badge.textContent = visiblesEnGrupo === 1 ? '1 evento' : `${{visiblesEnGrupo}} eventos`;
-      }}
-    }});
-
-    contadorGlobal.textContent = `Mostrando ${{visiblesTotal}} de ${{tarjetas.length}} eventos`;
-    contadorMapa.textContent = `${{boundsPts.length}} ubicaciones`;
-    boxSinResultados.classList.toggle('hidden', visiblesTotal > 0 || tarjetas.length === 0);
-
-    if (boundsPts.length > 0 && !seccionMapa.classList.contains('hidden')) {{
-      const bounds = L.latLngBounds(boundsPts);
-      map.fitBounds(bounds, {{ padding: [30, 30], maxZoom: 14 }});
-    }}
-
-    const hayFiltrosActivos = (
-      estado.dia !== 'ALL' ||
-      estado.fuente !== 'ALL' ||
-      estado.categoria !== 'ALL' ||
-      estado.gratis ||
-      estado.texto !== ''
-    );
-    btnLimpiar.classList.toggle('hidden', !hayFiltrosActivos);
-  }}
-
-  diaBtns.forEach(btn => {{
-    btn.addEventListener('click', () => {{
-      estado.dia = btn.dataset.diaBtn;
-      diaBtns.forEach(b => {{
-        const activo = b === btn;
-        b.classList.toggle('bg-sky-600', activo);
-        b.classList.toggle('text-white', activo);
-        b.classList.toggle('bg-white', !activo);
-        b.classList.toggle('dark:bg-slate-800', !activo);
-        b.classList.toggle('text-slate-700', !activo);
-        b.classList.toggle('dark:text-slate-300', !activo);
-      }});
-      aplicarFiltros();
-    }});
-  }});
-
-  selFuente.addEventListener('change', e => {{
-    estado.fuente = e.target.value;
-    aplicarFiltros();
-  }});
-
-  selCategoria.addEventListener('change', e => {{
-    estado.categoria = e.target.value;
-    aplicarFiltros();
-  }});
-
-  btnGratis.addEventListener('click', () => {{
-    estado.gratis = !estado.gratis;
-    btnGratis.setAttribute('aria-pressed', String(estado.gratis));
-    btnGratis.classList.toggle('bg-emerald-500/15', estado.gratis);
-    btnGratis.classList.toggle('border-emerald-500', estado.gratis);
-    btnGratis.classList.toggle('text-emerald-700', estado.gratis);
-    btnGratis.classList.toggle('dark:text-emerald-300', estado.gratis);
-    aplicarFiltros();
-  }});
-
-  inputTexto.addEventListener('input', e => {{
-    estado.texto = e.target.value.trim().toLowerCase();
-    aplicarFiltros();
-  }});
-
-  function resetearFiltros() {{
-    estado.dia = 'ALL';
-    estado.fuente = 'ALL';
-    estado.categoria = 'ALL';
-    estado.gratis = false;
-    estado.texto = '';
-
-    selFuente.value = 'ALL';
-    selCategoria.value = 'ALL';
-    inputTexto.value = '';
-    btnGratis.setAttribute('aria-pressed', 'false');
-    btnGratis.classList.remove('bg-emerald-500/15', 'border-emerald-500', 'text-emerald-700', 'dark:text-emerald-300');
-
-    diaBtns.forEach(b => {{
-      const activo = b.dataset.diaBtn === 'ALL';
-      b.classList.toggle('bg-sky-600', activo);
-      b.classList.toggle('text-white', activo);
-      b.classList.toggle('bg-white', !activo);
-      b.classList.toggle('dark:bg-slate-800', !activo);
-      b.classList.toggle('text-slate-700', !activo);
-      b.classList.toggle('dark:text-slate-300', !activo);
-    }});
-
-    aplicarFiltros();
-  }}
-
-  btnLimpiar.addEventListener('click', resetearFiltros);
-
-  // Render inicial de marcadores en el mapa
-  aplicarFiltros();
-</script>
-</body>
-</html>"""
+    return {k: v for k, v in datos.items() if v not in ("", None, False)}
+
+
+def datos_pagina(
+    eventos: list[Evento], dias: int, obras: list[Evento], ahora: datetime,
+    efemerides: dict[str, str] | None = None,
+) -> dict:
+    ordenados = sorted(eventos, key=lambda e: (e.fecha, e.horario or "99:99", e.titulo.lower()))
+    grupo_de = {id(e): n for n, grupo in enumerate(agrupar_varios_dias(ordenados)) for e in grupo}
+    return {
+        "desde": ahora.strftime("%Y-%m-%d"),
+        "dias": dias,
+        "actualizado": ahora.strftime("%d/%m a las %H:%M"),
+        "efemerides": efemerides or {},
+        "eventos": [
+            _evento_para_pagina(e) | ({"g": grupo_de[id(e)]} if id(e) in grupo_de else {}) for e in ordenados
+        ],
+        # Nominatim solo busca dentro de CABA: una obra sin ubicar suele ser de otra ciudad
+        "obras": [_evento_para_pagina(o) for o in obras if o.lat is not None],
+    }
+
+
+PLANTILLA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plantilla.html")
+
+
+def generar_html(
+    eventos: list[Evento], dias: int, obras: list[Evento], ahora: datetime,
+    efemerides: dict[str, str] | None = None,
+) -> str:
+    datos = json.dumps(datos_pagina(eventos, dias, obras, ahora, efemerides), ensure_ascii=False)
+    with open(PLANTILLA, encoding="utf-8") as f:
+        # Escapar "<" impide que un título cierre la etiqueta <script>
+        return f.read().replace("__DATOS__", datos.replace("<", "\\u003c"))
+
+
+MAX_OBRAS = 120
+MIN_EVENTOS = 50
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dias", type=int, default=7)
+    parser.add_argument("--dias", type=int, default=30)
     parser.add_argument("--out", default="reporte.html")
     args = parser.parse_args()
 
@@ -1801,17 +1211,27 @@ def main():
         except Exception as e:
             print(f"[aviso] {nombre} falló, se omite esa fuente: {e}")
 
-    eventos = dedupe(eventos)
+    ahora = ahora_ba()
+    eventos = dedupe(expandir_fechas(eventos, ahora, args.dias))
     eventos_semana = filtrar_semana(eventos, dias=args.dias)
 
     try:
-        obras_sin_fecha = dedupe(fetch_alternativa_teatral())
+        obras_sin_fecha = dedupe(fetch_alternativa_teatral())[:MAX_OBRAS]
         print(f"[ok] alternativa_teatral: {len(obras_sin_fecha)} obras")
     except Exception as e:
         print(f"[aviso] alternativa_teatral falló, se omite esa fuente: {e}")
         obras_sin_fecha = []
 
-    html_final = generar_html(eventos_semana, args.dias, obras_sin_fecha)
+    if len(eventos_semana) < MIN_EVENTOS:
+        raise SystemExit(f"Solo {len(eventos_semana)} eventos: no se genera la página para no pisar la anterior")
+
+    geocodificar_eventos(eventos_semana + obras_sin_fecha)
+    efemerides = {}
+    for n in range(7):
+        dia = ahora + timedelta(days=n)
+        efemerides[dia.strftime("%Y-%m-%d")] = next(iter(efemeride_del_dia(dia)), "")
+
+    html_final = generar_html(eventos_semana, args.dias, obras_sin_fecha, ahora, efemerides)
 
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(html_final)

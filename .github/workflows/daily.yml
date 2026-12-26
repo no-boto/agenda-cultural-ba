@@ -20,10 +20,18 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: python scraper.py
+      - run: pip install pytest && python -m pytest -q
+      - name: Recuperar ubicaciones ya buscadas
+        uses: actions/cache@v4
+        with:
+          path: geocode_cache.json
+          key: geocode-${{ github.run_id }}
+          restore-keys: geocode-
+      - run: python -u scraper.py
+      - run: mkdir sitio && cp index.html reporte.html eventos.json sitio/
       - uses: peaceiris/actions-gh-pages@v3
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: .
+          publish_dir: ./sitio
           publish_branch: gh-pages
           
