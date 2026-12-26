@@ -38,6 +38,10 @@
   .ancho { max-width: 1240px; margin: 0 auto; padding: 0 24px; }
   .solo-lector { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
+  .saltar { position: absolute; left: 24px; top: -60px; z-index: 1300; height: 44px; padding: 0 18px; border-radius: 22px; background: var(--azul); color: var(--sobre-azul); font-weight: 600; }
+  .saltar:focus { top: 10px; }
+  [tabindex="-1"]:focus { outline: none; }
+
   /* Encabezado */
   .cabecera { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; padding-top: 28px; padding-bottom: 20px; }
   h1 { margin: 0; font-size: clamp(1.7rem, 4.2vw, 2.9rem); font-weight: 800; font-stretch: 118%; line-height: 1; letter-spacing: -.025em; text-wrap: balance; }
@@ -61,13 +65,24 @@
   .chip[aria-pressed="true"] { background: var(--resalte); border-color: var(--azul); }
   .chip.texto { padding: 0 14px; border-color: var(--linea); }
   .chip.texto[aria-pressed="true"] { border-color: var(--azul); }
-  .limpiar { padding: 0 10px; height: 44px; color: var(--azul); font-weight: 600; font-size: .92rem; text-decoration: underline; text-underline-offset: 3px; }
+
+  /* Filtros puestos: quedan a la vista aunque se baje por la lista */
+  body { --tope: 0px; }
+  body.con-filtros { --tope: 48px; }
+  .activos { position: sticky; top: 0; z-index: 1101; background: var(--resalte); }
+  .activos .ancho { display: flex; align-items: center; gap: 6px; height: 48px; overflow-x: auto; scrollbar-width: none; font-size: .92rem; }
+  .activos span { flex: none; color: var(--suave); margin-right: 2px; }
+  .activos button { flex: none; height: 36px; font-weight: 600; white-space: nowrap; }
+  .activos [data-quitar] { display: inline-flex; align-items: center; gap: 8px; max-width: 260px; padding: 0 10px 0 14px; border-radius: 18px; background: var(--fondo); }
+  .activos [data-quitar] b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  .activos svg { flex: none; width: 12px; height: 12px; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+  .activos [data-limpiar] { padding: 0 8px; color: var(--azul); text-decoration: underline; text-underline-offset: 3px; }
 
   /* La "línea": letra y color por tipo de evento */
   .linea { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--c); color: var(--ct); font-size: .82rem; font-weight: 700; line-height: 1; }
 
   /* Pestañas de días */
-  .barra-dias { position: sticky; top: 0; z-index: 1100; background: var(--fondo); border-bottom: 1px solid var(--linea); }
+  .barra-dias { position: sticky; top: var(--tope); z-index: 1100; background: var(--fondo); border-bottom: 1px solid var(--linea); }
   .dias { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding-top: 8px; padding-bottom: 8px; }
   .dias.arrastrando { cursor: grabbing; user-select: none; }
   .dias.arrastrando .dia { pointer-events: none; }
@@ -97,11 +112,26 @@
   .cuenta { color: var(--suave); }
   .aclaracion { margin: 4px 0 0; max-width: 68ch; color: var(--suave); font-size: .92rem; }
   .cuerpo-dia { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 440px); gap: 36px; padding-bottom: 72px; align-items: start; }
-  .mapa-caja { position: sticky; top: 104px; }
-  #mapa { height: calc(100vh - 128px); min-height: 340px; max-height: 760px; border-radius: 14px; background: var(--panel); z-index: 0; }
+  .mapa-caja { position: sticky; top: calc(104px + var(--tope)); }
+  .buscando .mapa-caja { top: calc(20px + var(--tope)); }
+  #mapa { height: calc(100vh - 196px - var(--tope)); min-height: 340px; max-height: 760px; border-radius: 14px; background: var(--panel); z-index: 0; }
   .mapa-nota { margin: 8px 0 0; font-size: .84rem; color: var(--suave); }
+  .leyenda { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 10px 0 0; padding: 0; list-style: none; font-size: .84rem; color: var(--suave); }
+  .leyenda li { display: flex; align-items: center; gap: 6px; }
+  .leyenda .linea { width: 20px; height: 20px; font-size: .7rem; }
   .alternar-mapa { display: none; }
   h3 { margin: 28px 0 4px; font-size: 1rem; font-weight: 700; }
+  h3, details.previos { scroll-margin-top: calc(104px + var(--tope)); }
+  .saltos { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0 0; }
+  .saltos button { height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid var(--linea); font-weight: 600; font-size: .92rem; }
+  .saltos button:hover { background: var(--panel); }
+  .saltos small { color: var(--suave); font-weight: 400; font-size: inherit; margin-left: 4px; font-variant-numeric: tabular-nums; }
+  .previos { margin-top: 16px; border-bottom: 1px solid var(--linea); }
+  .previos summary { padding: 12px 0; cursor: pointer; font-weight: 600; }
+  .previos summary::marker { color: var(--azul); }
+  .previos p { margin: 0 0 12px; color: var(--suave); font-size: .92rem; max-width: 65ch; }
+  .aviso-cartel { margin: 24px 0 0; }
+  .aviso-cartel button, .en-todas { color: var(--azul); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; min-height: 32px; text-align: left; }
   .lista { list-style: none; margin: 0; padding: 0; }
   .fila { display: grid; grid-template-columns: 52px 26px minmax(0, 1fr) auto; gap: 2px 14px; padding: 13px 0; border-top: 1px solid var(--linea); align-items: start; }
   .fila .hora { font-weight: 700; font-variant-numeric: tabular-nums; line-height: 26px; }
@@ -125,10 +155,11 @@
   .fila.activa { background: var(--resalte); box-shadow: -12px 0 0 var(--resalte), 12px 0 0 var(--resalte); }
   .vacio-msg { padding: 48px 0; max-width: 52ch; }
   .vacio-msg p { margin: 0 0 12px; }
-  .vacio-msg button { color: var(--azul); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+  .vacio-msg button { display: block; min-height: 36px; text-align: left; color: var(--azul); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 
   /* Mapa */
   .pin { display: grid; place-items: center; border-radius: 50%; background: var(--c); color: var(--ct); border: 2px solid #fff; font: 700 13px/1 Archivo, Arial, sans-serif; box-shadow: 0 1px 4px rgb(13 27 54 / .45); }
+  .pin.grupo { border-width: 3px; box-shadow: 0 0 0 1px #0d1b36, 0 2px 6px rgb(13 27 54 / .45); }
   .leaflet-container { font-family: inherit; }
   .leaflet-popup-content { margin: 14px 16px; font-size: .92rem; line-height: 1.35; }
   .leaflet-popup-content ul { list-style: none; margin: 6px 0 0; padding: 0; max-height: 200px; overflow: auto; }
@@ -142,7 +173,7 @@
   .seccion-varios > p { margin: 4px 0 16px; color: var(--suave); max-width: 64ch; }
   .recorridos { --cols: 31; }
   .regla, .recorrido { display: grid; grid-template-columns: minmax(200px, 330px) minmax(0, 1fr); gap: 24px; align-items: center; }
-  .regla { position: sticky; top: 0; z-index: 5; background: var(--fondo); padding: 8px 0; border-bottom: 1px solid var(--linea); }
+  .regla { position: sticky; top: var(--tope); z-index: 5; background: var(--fondo); padding: 8px 0; border-bottom: 1px solid var(--linea); }
   .escala, .via { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); }
   .escala span { text-align: center; font-size: .78rem; line-height: 1.2; color: var(--suave); font-variant-numeric: tabular-nums; }
   .escala span.finde { color: var(--tinta); font-weight: 700; }
@@ -150,6 +181,9 @@
   .recorrido { padding: 12px 0; border-bottom: 1px solid var(--linea); }
   .recorrido .datos { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 0 12px; }
   .recorrido .fechas { color: var(--tinta); font-size: .88rem; }
+  .fechas.sueltas { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 2px; }
+  .fechas button { min-height: 28px; color: var(--azul); font-weight: 500; }
+  .fechas button:hover { text-decoration: underline; text-underline-offset: 3px; }
   .via { position: relative; height: 30px; align-items: center; }
   .via::before { content: ""; grid-row: 1; grid-column: 1 / -1; height: 1px; background: var(--linea); }
   .via .tramo { grid-row: 1; height: 5px; background: var(--c); opacity: .35; margin: 0 calc(50% / var(--n)); }
@@ -181,15 +215,19 @@
     .ancho { padding: 0 16px; }
     .cabecera { padding-top: 18px; padding-bottom: 12px; align-items: flex-start; }
     .vistas { gap: 16px; font-size: .95rem; }
-    .filtros { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0; padding-top: 12px; padding-bottom: 12px; }
-    .buscador { flex: 0 0 210px; font-size: 1rem; }
-    .chips { flex-wrap: nowrap; }
+    .filtros { padding-top: 12px; padding-bottom: 8px; }
+    .buscador { flex: 1 0 100%; font-size: 1rem; }
+    .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 3px 16px; max-width: calc(100% + 32px); }
     .chip { flex: none; }
     .cuerpo-dia { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .titulo, .lugar button, .ver-hora, .ver-precio { display: inline-block; padding: 2px 0; }
+    .lugar button, .ver-hora, .otras, .ver-precio { min-height: 28px; }
+    .ver-hora { margin-top: 0; }
+    h3, details.previos { scroll-margin-top: calc(84px + var(--tope)); }
     .mapa-caja { display: none; position: static; padding-top: 14px; }
     .ver-mapa .mapa-caja { display: block; }
     .ver-mapa .lista-dia { display: none; }
-    #mapa { height: 66vh; }
+    #mapa { height: 62vh; }
     .alternar-mapa { display: block; position: fixed; z-index: 1200; bottom: 18px; left: 50%; transform: translateX(-50%); height: 48px; padding: 0 24px; border-radius: 24px; background: var(--azul); color: var(--sobre-azul); font-weight: 700; box-shadow: 0 3px 14px rgb(13 27 54 / .35); }
     .fila { grid-template-columns: 46px 26px minmax(0, 1fr); gap: 2px 10px; }
     .fila .precio { grid-column: 3; text-align: left; line-height: 1.4; }
@@ -212,6 +250,7 @@
 </style>
 </head>
 <body>
+<button class="saltar" type="button" id="saltar">Ir a los eventos</button>
 <header class="ancho cabecera">
   <div>
     <h1>Agenda cultural de Buenos Aires</h1>
@@ -232,29 +271,29 @@
 <div class="ancho filtros" role="search">
   <input class="buscador" id="buscar" type="search" placeholder="Artista, obra o sala" aria-label="Buscar por artista, obra o sala">
   <div class="chips" id="chips"></div>
-  <button class="chip texto" id="gratis" type="button" aria-pressed="false">Gratis</button>
-  <button class="limpiar" id="limpiar" type="button" hidden>Quitar filtros</button>
 </div>
+<div class="activos" id="activos" role="group" aria-label="Filtros puestos" hidden></div>
 
 <main>
   <section id="v-dia" hidden>
-    <div class="barra-dias"><div class="tira">
+    <div class="barra-dias" id="barra-dias"><div class="tira">
       <button class="flecha" id="dias-antes" type="button" aria-label="Ver días anteriores" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
       <div class="ancho dias" id="dias" role="tablist" aria-label="Días"></div>
       <button class="flecha" id="dias-despues" type="button" aria-label="Ver días siguientes" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
     </div></div>
     <div class="ancho" id="panel-dia" role="tabpanel" tabindex="-1">
       <div class="encabezado-dia"><h2 id="titulo-dia"></h2><span class="cuenta" id="cuenta-dia" aria-live="polite"></span></div>
+      <div class="saltos" id="saltos" role="group" aria-label="Ir a un momento del día"></div>
       <div class="cuerpo-dia" id="cuerpo-dia">
         <div class="lista-dia" id="lista-dia"></div>
-        <aside class="mapa-caja" aria-label="Mapa de los eventos del día"><div id="mapa"></div><p class="mapa-nota" id="mapa-nota"></p></aside>
+        <aside class="mapa-caja" aria-label="Mapa de los eventos del día"><div id="mapa"></div><ul class="leyenda" id="leyenda" aria-label="Qué significa cada letra"></ul><p class="mapa-nota" id="mapa-nota"></p></aside>
       </div>
       <button class="alternar-mapa" id="alternar-mapa" type="button">Ver mapa</button>
     </div>
   </section>
-  <section id="v-varios" class="ancho" hidden></section>
-  <section id="v-calendario" class="ancho" hidden></section>
-  <section id="v-cartel" class="ancho" hidden></section>
+  <section id="v-varios" class="ancho" tabindex="-1" hidden></section>
+  <section id="v-calendario" class="ancho" tabindex="-1" hidden></section>
+  <section id="v-cartel" class="ancho" tabindex="-1" hidden></section>
 </main>
 
 <footer class="ancho"><div class="pie"><p>Los datos salen de las webs de cada fuente y pueden cambiar: confirmá fecha, hora y precio en el enlace del evento antes de ir. Mapa de OpenStreetMap.</p></div></footer>
@@ -269,9 +308,9 @@ const LINEAS = {
   'Teatro y Artes Escénicas': ['T', '#d8232a', '#fff', 'Teatro'],
   'Cine y Audiovisual': ['C', '#ffce1f', '#0d1b36', 'Cine'],
   'Arte y Exposiciones': ['A', '#2fb1e6', '#0d1b36', 'Arte'],
-  'Ferias y Gastronomía': ['G', '#0a8a4b', '#fff', 'Ferias'],
+  'Ferias y Gastronomía': ['G', '#078045', '#fff', 'Ferias'],
   'Charlas, Talleres y Literatura': ['L', '#f28a1e', '#0d1b36', 'Charlas'],
-  'Cultura y Paseos': ['P', '#6d7a92', '#fff', 'Otros'],
+  'Cultura y Paseos': ['P', '#627088', '#fff', 'Otros'],
 };
 const SEM = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 const MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
@@ -302,7 +341,8 @@ const GRUPOS = Object.values(Object.groupBy ? Object.groupBy(EVENTOS.filter(e =>
   .filter(g => new Set(g.map(e => e.f)).size > 1);
 const GRUPO_DE = new Map(GRUPOS.flatMap(g => g.map(e => [e, g])));
 
-const estado = { vista: 'dia', dia: DIAS[0], cats: new Set(), gratis: false, texto: '' };
+/* escrito: lo que se tipeó; texto: lo mismo sin acentos ni mayúsculas. todas: la búsqueda recorre todas las fechas */
+const estado = { vista: 'dia', dia: DIAS[0], cats: new Set(), gratis: false, escrito: '', texto: '', todas: false, previos: false };
 const pasa = e => (!estado.cats.size || estado.cats.has(e.c)) && (!estado.gratis || e.gratis || /^Gratis/.test(e.libre)) &&
   estado.texto.split(/\s+/).every(p => e.q.includes(p));
 const hayFiltros = () => estado.cats.size || estado.gratis || estado.texto;
@@ -313,7 +353,12 @@ const precio = e => e.libre ? `<span class="gratis">${esc(e.libre)}</span><span 
 const precioPago = e => e.gratis ? '<span class="gratis">Gratis</span>' : e.p ? esc(e.p).replace(/^desde/i, '<small>desde</small>')
   : e.e || e.u ? `<a class="ver-precio" href="${esc(e.e || e.u)}" target="_blank" rel="noopener" aria-label="${e.pago ? 'Entrada paga' : 'Ver precio'} de ${esc(e.t)}">${e.pago ? 'Entrada paga' : e.libre ? 'ver precio' : 'Ver precio'}</a>`
   : e.pago ? 'Entrada paga' : '';
-const sinResultados = donde => `<div class="vacio-msg"><p>${hayFiltros() ? `Ningún evento ${donde} coincide con los filtros.` : `Todavía no hay eventos cargados ${donde}.`}</p>${hayFiltros() ? '<button type="button" data-limpiar>Quitar filtros</button>' : ''}</div>`;
+const boton = (dato, texto) => `<button type="button" ${dato}>${texto}</button>`;
+const sinResultados = (donde, salida = '') => `<div class="vacio-msg"><p>${hayFiltros() ? `Ningún evento ${donde} coincide con los filtros.` : `Todavía no hay eventos cargados ${donde}.`}</p>${salida}${hayFiltros() ? boton('data-limpiar', 'Quitar filtros') : ''}</div>`;
+const obrasQueCoinciden = () => {
+  const n = estado.texto ? OBRAS.filter(pasa).length : 0;
+  return n ? `<p class="aviso-cartel">${boton('data-vista="cartel"', `Ver ${cuantos(n, 'obra', 'obras')} de teatro en cartel que ${n === 1 ? 'coincide' : 'coinciden'}`)}</p>` : '';
+};
 
 /* ---------- Día por día ---------- */
 function dibujarDias(porDia) {
@@ -355,59 +400,134 @@ function resumenFechas(fechas, max = 99) {
   if (resto) return `${visibles.join(', ')} y ${resto} más`;
   return visibles.length > 1 ? `${visibles.slice(0, -1).join(', ')} y ${visibles.at(-1)}` : visibles[0];
 }
-function dibujarDia(eventos) {
+/* Muestras largas: el rango y los días que no abre, en vez de cada tramo */
+function resumenCorrido(fechas) {
+  const uno = f => `${sem(f).slice(0, 3)} ${num(f)}/${aFecha(f).getUTCMonth() + 1}`, a = fechas[0], b = fechas.at(-1);
+  if (fechas.length < 3) return resumenFechas(fechas);
+  const todos = []; for (let d = a; d <= b; d = sumar(d, 1)) todos.push(d);
+  const faltan = todos.filter(d => !fechas.includes(d));
+  const nunca = SEM.filter(s => faltan.filter(d => sem(d) === s).length > 1 && !fechas.some(d => sem(d) === s));
+  const sueltos = faltan.filter(d => !nunca.includes(sem(d)));
+  const menos = [...nunca.map(s => `los ${s.replace(/o$/, 'os')}`), ...(sueltos.length > 2 ? [`otros ${sueltos.length} días`] : sueltos.map(d => `el ${uno(d)}`))];
+  const lista = menos.length > 1 ? `${menos.slice(0, -1).join(', ')} y ${menos.at(-1)}` : menos[0];
+  return `Del ${uno(a)} al ${uno(b)}${lista ? `, menos ${lista}` : ''}`;
+}
+const nombreDia = d => `${sem(d)[0].toUpperCase()}${sem(d).slice(1)} ${num(d)} de ${mes(d)}`;
+const lista = l => `<ul class="lista">${l.map(fila).join('')}</ul>`;
+
+/* Búsqueda: todas las fechas juntas; lo que se repite sale una sola vez, con sus otras fechas */
+function dibujarBusqueda(porDia) {
+  const vistos = new Set(), dias = [];
+  DIAS.forEach(d => {
+    const l = (porDia[d] || []).filter(e => e.g === undefined || !vistos.has(e.g));
+    l.forEach(e => e.g !== undefined && vistos.add(e.g));
+    if (l.length) dias.push([d, l]);
+  });
+  const todos = dias.flatMap(([, l]) => l);
+  $('titulo-dia').textContent = `Resultados para “${estado.escrito}”`;
+  $('cuenta-dia').textContent = todos.length ? `${cuantos(todos.length)}, todas las fechas` : '';
+  $('panel-dia').setAttribute('aria-labelledby', 'titulo-dia');
+  $('saltos').innerHTML = '';
+  const obras = obrasQueCoinciden();
+  $('lista-dia').innerHTML = (todos.length ? dias.map(([d, l]) => `<h3>${nombreDia(d)}</h3>${lista(l)}`).join('') : sinResultados('en ninguna fecha')) + obras;
+  dibujarMapa(todos);
+}
+
+/* Hoy, lo que empezó hace más de una hora queda plegado. No se sabe cuándo termina, así que no se oculta */
+const horaBA = ms => new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms));
+function limitePrevios(d) {
+  const corte = horaBA(Date.now() - 36e5);
+  return d === hoyBA && corte <= horaBA(Date.now()) ? corte : '';
+}
+function dibujarDia(eventos, porDia) {
   const d = estado.dia;
-  $('titulo-dia').textContent = `${sem(d)[0].toUpperCase()}${sem(d).slice(1)} ${num(d)} de ${mes(d)}`;
+  $('titulo-dia').textContent = nombreDia(d);
   $('cuenta-dia').textContent = eventos.length ? cuantos(eventos.length) : '';
   $('panel-dia').setAttribute('aria-labelledby', `tab-${d}`);
-  const conHora = eventos.filter(e => e.h), sinHora = eventos.filter(e => !e.h);
+  const corte = limitePrevios(d), previos = eventos.filter(e => e.h && e.h < corte);
+  const conHora = eventos.filter(e => e.h && e.h >= corte), sinHora = eventos.filter(e => !e.h);
   const bloques = FRANJAS.map(([n]) => [n, []]);
   conHora.forEach(e => bloques[FRANJAS.findIndex(([, f]) => f(e.h))][1].push(e));
   bloques.push(['Hora a confirmar', sinHora]);
+  const visibles = bloques.filter(([, l]) => l.length);
+  $('saltos').innerHTML = visibles.length > 1 && eventos.length > 12
+    ? visibles.map(([n, l]) => `<button type="button" data-salto="${n}">${n} <small>${l.length}</small></button>`).join('') : '';
+  const plegado = previos.length ? `<details class="previos"${estado.previos || !visibles.length ? ' open' : ''}><summary>${previos.length === 1 ? '1 evento empezó' : `${previos.length} eventos empezaron`} hace más de una hora</summary><p>Las muestras y ferias pueden seguir abiertas.</p>${lista(previos)}</details>` : '';
+  const otroDia = !eventos.length && DIAS.find(x => x > d && porDia[x]);
+  const salida = (estado.texto ? boton('data-todas', 'Buscar en todas las fechas') : '') + (otroDia ? boton(`data-dia="${otroDia}"`, `Ir al próximo día con eventos: ${sem(otroDia)} ${num(otroDia)} de ${mes(otroDia)}`) : '');
   $('lista-dia').innerHTML = eventos.length
-    ? bloques.filter(([, l]) => l.length).map(([n, l]) => `<h3>${n}</h3>${l === sinHora ? `<p class="nota-hora">${l.length === 1 ? 'Es' : 'Son'} este día, pero la fuente no publicó a qué hora. Consultala antes de ir.</p>` : ''}<ul class="lista">${l.map(fila).join('')}</ul>`).join('')
-    : sinResultados('este día');
+    ? plegado + visibles.map(([n, l]) => `<h3 tabindex="-1">${n}</h3>${l === sinHora ? `<p class="nota-hora">${l.length === 1 ? 'Es' : 'Son'} este día, pero la fuente no publicó a qué hora. Consultala antes de ir.</p>` : ''}${lista(l)}`).join('')
+      + (estado.texto ? `<p class="aviso-cartel">${boton('data-todas', 'Buscar en todas las fechas')}</p>` : '')
+    : sinResultados('este día', salida);
+  document.querySelector('.previos')?.addEventListener('toggle', ev => { estado.previos = ev.target.open; });
   dibujarMapa(eventos);
 }
 
 /* ---------- Mapa ---------- */
-let mapa, capa, pines = new Map();
+let mapa, capa, pines = new Map(), salas = new Map(), destacada = null;
 function dibujarMapa(eventos) {
   if (!window.L) { $('mapa-nota').textContent = 'No se pudo cargar el mapa. La lista funciona igual.'; return; }
   if (!mapa) {
     mapa = L.map('mapa', { scrollWheelZoom: false, zoomSnap: .5 }).setView([-34.6037, -58.4116], 12);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(mapa);
     capa = L.layerGroup().addTo(mapa);
+    mapa.on('zoomend', dibujarPines);
   }
-  capa.clearLayers(); pines = new Map();
-  const salas = new Map();
+  salas = new Map(); destacada = null;
   eventos.filter(e => e.la !== undefined).forEach(e => {
-    const k = `${e.la.toFixed(4)},${e.lo.toFixed(4)}`;
+    const k = claveSala(e);
     salas.set(k, [...(salas.get(k) || []), e]);
   });
-  const puntos = [];
-  salas.forEach(lista => {
-    const e = lista[0], unica = lista.every(x => x.c === e.c), t = lista.length > 1 ? 30 : 24;
-    const icono = L.divIcon({ className: '', iconSize: [t, t], html: `<div class="pin" style="width:${t}px;height:${t}px;${unica ? color(e.c) : '--c:#0d1b36;--ct:#fff'}">${lista.length > 1 ? lista.length : LINEAS[e.c][0]}</div>` });
-    const pin = L.marker([e.la, e.lo], { icon: icono, title: e.l || e.t }).bindPopup(
-      `<strong>${esc(e.l || 'Buenos Aires')}</strong>${e.aprox ? '<br>Ubicación aproximada: centro del barrio' : ''}<ul>${lista.map(x => `<li>${x.h ? `${esc(x.h)} ` : ''}${x.u ? `<a href="${esc(x.u)}" target="_blank" rel="noopener noreferrer">${esc(x.t)}</a>` : esc(x.t)}${x.h ? '' : ' (hora a confirmar)'}</li>`).join('')}</ul>`, { maxWidth: 270 });
-    pin.addTo(capa); puntos.push([e.la, e.lo]);
-    lista.forEach(x => pines.set(x.i, pin));
-  });
-  const faltan = eventos.length - eventos.filter(e => e.la !== undefined).length;
+  const puntos = [...salas.values()].map(([e]) => [e.la, e.lo]);
+  const faltan = eventos.filter(e => e.la === undefined).length;
   $('mapa-nota').textContent = faltan ? `${cuantos(faltan)} sin ubicación conocida.` : '';
-  encuadrar = () => { mapa.invalidateSize(); if (puntos.length) mapa.fitBounds(puntos, { padding: [28, 28], maxZoom: 15, animate: false }); };
+  const cats = Object.keys(LINEAS).filter(c => eventos.some(e => e.c === c && e.la !== undefined));
+  $('leyenda').innerHTML = cats.map(c => `<li><span class="linea" style="${color(c)}" aria-hidden="true">${LINEAS[c][0]}</span>${LINEAS[c][3]}</li>`).join('') +
+    (puntos.length > 1 ? '<li><span class="linea" style="--c:#0d1b36;--ct:#fff" aria-hidden="true">2</span>Varios eventos</li>' : '');
+  $('alternar-mapa').hidden = !puntos.length;
+  if (!puntos.length) verMapa(false);
+  encuadrar = () => { mapa.invalidateSize(); if (puntos.length) mapa.fitBounds(puntos, { padding: [28, 28], maxZoom: 15, animate: false }); dibujarPines(); };
   encuadrar();
+}
+const claveSala = e => `${e.la.toFixed(4)},${e.lo.toFixed(4)}`;
+/* Las salas que se taparían entre sí se juntan en un solo pin, que se abre al acercarse */
+function dibujarPines() {
+  capa.clearLayers(); pines = new Map();
+  const grupos = [];
+  [...salas].map(([k, l]) => ({ k, l, p: mapa.latLngToLayerPoint([l[0].la, l[0].lo]) }))
+    .sort((a, b) => (b.k === destacada) - (a.k === destacada) || b.l.length - a.l.length)
+    .forEach(s => {
+      const g = grupos.find(g => g[0].k !== destacada && g[0].p.distanceTo(s.p) < 38);
+      g ? g.push(s) : grupos.push([s]);
+    });
+  grupos.forEach(g => {
+    const eventos = g.flatMap(s => s.l), e = eventos[0], n = eventos.length, unica = eventos.every(x => x.c === e.c);
+    const t = g.length > 1 ? 36 : n > 1 ? 30 : 24;
+    const icono = L.divIcon({ className: '', iconSize: [t, t], html: `<div class="pin${g.length > 1 ? ' grupo' : ''}" style="width:${t}px;height:${t}px;${unica ? color(e.c) : '--c:#0d1b36;--ct:#fff'}">${n > 1 ? n : LINEAS[e.c][0]}</div>` });
+    if (g.length > 1) {
+      const zona = L.latLngBounds(g.map(s => [s.l[0].la, s.l[0].lo]));
+      const aviso = `${cuantos(n)} en ${g.length} lugares. Acercar`;
+      L.marker([e.la, e.lo], { icon: icono, title: aviso, alt: aviso }).addTo(capa)
+        .on('click', () => mapa.setView(zona.getCenter(), Math.min(19, Math.max(mapa.getZoom() + 1, mapa.getBoundsZoom(zona, false, [40, 40])))));
+      return;
+    }
+    const pin = L.marker([e.la, e.lo], { icon: icono, title: e.l || e.t, alt: e.l || e.t }).bindPopup(
+      `<strong>${esc(e.l || 'Buenos Aires')}</strong>${e.aprox ? '<br>Ubicación aproximada: centro del barrio' : ''}<ul>${eventos.map(x => `<li>${estado.todas ? `${sem(x.f).slice(0, 3)} ${num(x.f)}/${aFecha(x.f).getUTCMonth() + 1} ` : ''}${x.h ? `${esc(x.h)} ` : ''}${x.u ? `<a href="${esc(x.u)}" target="_blank" rel="noopener noreferrer">${esc(x.t)}</a>` : esc(x.t)}${x.h ? '' : ' (hora a confirmar)'}</li>`).join('')}</ul>`, { maxWidth: 270 });
+    pin.addTo(capa);
+    eventos.forEach(x => pines.set(x.i, pin));
+  });
 }
 let encuadrar = () => {};
 function ubicar(i) {
-  const pin = pines.get(i); if (!pin) return;
+  const e = EVENTOS.find(x => x.i === i); if (!mapa || !e) return;
   document.querySelectorAll('.fila.activa').forEach(f => f.classList.remove('activa'));
   document.querySelector(`.fila[data-i="${i}"]`)?.classList.add('activa');
   if (getComputedStyle($('alternar-mapa')).display !== 'none') verMapa(true);
-  mapa.invalidateSize(); mapa.setView(pin.getLatLng(), 15); pin.openPopup();
+  destacada = claveSala(e);
+  mapa.invalidateSize(); mapa.setView([e.la, e.lo], 15, { animate: false }); dibujarPines(); pines.get(i)?.openPopup();
 }
 function verMapa(si) {
+  if (si === $('cuerpo-dia').classList.contains('ver-mapa')) return;
   $('cuerpo-dia').classList.toggle('ver-mapa', si);
   $('alternar-mapa').textContent = si ? 'Ver lista' : 'Ver mapa';
   if (si) { encuadrar(); $('panel-dia').scrollIntoView(); }
@@ -429,7 +549,8 @@ function recorrido(g) {
   }
   const barra = (cl, x, y) => `<span class="${cl}" style="grid-column:${x}/${y + 1};--n:${y - x + 1}"></span>`;
   return `<div class="recorrido" id="grupo-${e.g}" style="${color(e.c)}">
-    <div class="datos">${insignia(e.c)}<div>${enlace(e)}<div class="lugar">${esc(e.l)}</div><div class="fechas">${esc(resumenFechas(fechas, 6))}</div></div></div>
+    <div class="datos">${insignia(e.c)}<div>${enlace(e)}<div class="lugar">${esc(e.l)}</div>${esCorrido(g) ? `<div class="fechas">${esc(resumenCorrido(fechas))}</div>`
+      : `<div class="fechas sueltas">${fechas.slice(0, 6).map(f => `<button type="button" data-ir="${f}">${sem(f).slice(0, 3)} ${num(f)}/${aFecha(f).getUTCMonth() + 1}</button>`).join('')}${fechas.length > 6 ? `<span>y ${fechas.length - 6} más</span>` : ''}</div>`}</div></div>
     <div class="via">${barra('tramo', a, b)}${tramos.map(t => barra('seguido', ...t)).join('')}${fechas.map((f, i) => `<button type="button" class="estacion" style="grid-column:${cols[i]}" data-ir="${f}" aria-label="Ver ${sem(f)} ${num(f)} de ${mes(f)}" title="${sem(f)} ${num(f)} de ${mes(f)}"></button>`).join('')}</div></div>`;
 }
 function dibujarVarios() {
@@ -445,6 +566,14 @@ function dibujarVarios() {
 }
 
 /* ---------- Calendario ---------- */
+/* Lo propio de cada fecha: primero lo que empieza ese día, después lo que no se repite, de categorías distintas */
+function muestras(l, d) {
+  const corrido = e => GRUPO_DE.has(e) && esCorrido(GRUPO_DE.get(e));
+  const empieza = e => corrido(e) && GRUPO_DE.get(e)[0].f === d && d !== DIAS[0];
+  const orden = [...l].filter(e => !corrido(e) || empieza(e)).sort((a, b) => empieza(b) - empieza(a) || GRUPO_DE.has(a) - GRUPO_DE.has(b));
+  const primera = orden[0];
+  return primera ? [primera, orden.find(e => e.c !== primera.c) || orden[1]].filter(Boolean) : l.slice(0, 2);
+}
 function dibujarCalendario(porDia) {
   const meses = [...new Set(DIAS.map(d => d.slice(0, 7)))];
   $('v-calendario').innerHTML = `<div class="meses">${meses.map(m => {
@@ -461,10 +590,19 @@ function dibujarCalendario(porDia) {
         const cats = Object.keys(LINEAS).map(c => [c, l.filter(e => e.c === c).length]).filter(([, n]) => n);
         return `<button type="button" class="celda${d === hoyBA ? ' hoy' : ''}"${pos} data-ir="${d}" aria-label="${sem(d)} ${num(d)} de ${mes(d)}, ${cuantos(l.length)}">
           <span class="num">${num(d)}</span><span class="cant">${l.length} <span>${l.length === 1 ? 'evento' : 'eventos'}</span></span>
-          ${(l.length <= 2 ? l : l.filter(e => GRUPO_DE.has(e) && esCorrido(GRUPO_DE.get(e))).sort((a, b) => GRUPO_DE.get(b).length - GRUPO_DE.get(a).length).slice(0, 2)).map(e => `<span class="muestra" style="${color(e.c)}">${esc(e.t)}</span>`).join('')}
+          ${muestras(l, d).map(e => `<span class="muestra" style="${color(e.c)}">${esc(e.t)}</span>`).join('')}
           <span class="mezcla">${cats.map(([c, n]) => `<i style="${color(c)};flex:${n}"></i>`).join('')}</span></button>`;
       }).join('')}</div></div>`;
   }).join('')}</div>`;
+}
+
+function dibujarActivos() {
+  const x = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>';
+  const uno = (clave, texto) => `<button type="button" data-quitar="${esc(clave)}" aria-label="Quitar el filtro ${esc(texto)}"><b>${esc(texto)}</b>${x}</button>`;
+  $('activos').hidden = !hayFiltros();
+  document.body.classList.toggle('con-filtros', !!hayFiltros());
+  $('activos').innerHTML = `<div class="ancho"><span>Filtrando:</span>${estado.texto ? uno('texto', `“${estado.escrito}”`) : ''}${estado.gratis ? uno('gratis', 'Gratis') : ''}${[...estado.cats].map(c => uno(c, LINEAS[c][3])).join('')}${boton('data-limpiar', 'Quitar filtros')}</div>`;
+  document.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', c.id === 'gratis' ? estado.gratis : estado.cats.has(c.dataset.cat)));
 }
 
 function dibujarCartel() {
@@ -480,21 +618,48 @@ function dibujar() {
   EVENTOS.filter(pasa).forEach(e => (porDia[e.f] ??= []).push(e));
   document.querySelectorAll('#vistas button').forEach(b => b.toggleAttribute('aria-current', false) || (b.dataset.vista === estado.vista && b.setAttribute('aria-current', 'page')));
   ['dia', 'varios', 'calendario', 'cartel'].forEach(v => { $(`v-${v}`).hidden = v !== estado.vista; });
-  $('limpiar').hidden = !hayFiltros();
-  if (estado.vista === 'dia') { dibujarDias(porDia); dibujarDia(porDia[estado.dia] || []); }
+  dibujarActivos();
+  if (estado.vista === 'dia') {
+    $('barra-dias').hidden = estado.todas;
+    $('panel-dia').classList.toggle('buscando', estado.todas);
+    dibujarDias(porDia);
+    if (estado.todas) dibujarBusqueda(porDia); else dibujarDia(porDia[estado.dia] || [], porDia);
+  }
   if (estado.vista === 'varios') dibujarVarios();
   if (estado.vista === 'calendario') dibujarCalendario(porDia);
   if (estado.vista === 'cartel') dibujarCartel();
 }
+/* La dirección guarda vista, día y filtros: '#dia/2026-12-26?q=colon&cat=M,T&gratis=1'. '#buscar' es la búsqueda en todas las fechas */
+function direccion() {
+  const f = new URLSearchParams();
+  if (estado.escrito) f.set('q', estado.escrito);
+  if (estado.cats.size) f.set('cat', [...estado.cats].map(c => LINEAS[c][0]).join('-'));
+  if (estado.gratis) f.set('gratis', 1);
+  const v = estado.vista !== 'dia' ? estado.vista : estado.todas ? 'buscar' : `dia/${estado.dia}`;
+  return `#${v}${!`${f}` ? '' : `?${f}`}`;
+}
+function escribir(valor) { estado.escrito = valor.trim(); estado.texto = plano(estado.escrito); }
 function leerHash() {
-  const [v, d] = location.hash.slice(1).split('/');
+  const [ruta, filtros] = location.hash.slice(1).split('?'), [v, d] = ruta.split('/'), f = new URLSearchParams(filtros);
   estado.vista = ['varios', 'calendario', 'cartel'].includes(v) ? v : 'dia';
-  const cambia = DIAS.includes(d) && d !== estado.dia;
-  if (cambia) estado.dia = d;
+  estado.cats = new Set(Object.keys(LINEAS).filter(c => (f.get('cat') || '').includes(LINEAS[c][0])));
+  estado.gratis = f.has('gratis');
+  escribir(f.get('q') || '');
+  if ($('buscar').value.trim() !== estado.escrito) $('buscar').value = estado.escrito;
+  estado.todas = v === 'buscar' && !!estado.texto;
+  const destino = DIAS.includes(d) ? d : v ? estado.dia || DIAS[0] : DIAS[0], cambia = destino !== estado.dia;
+  estado.dia = destino;
   dibujar();
   centrarDia();
   /* Al cambiar de día se vuelve al principio de la lista, con las pestañas a la vista */
-  if (cambia && estado.vista === 'dia') scrollTo(0, Math.min(scrollY, $('v-dia').offsetTop));
+  if (cambia && estado.vista === 'dia') scrollTo(0, Math.min(scrollY, $('v-dia').offsetTop - $('activos').offsetHeight));
+}
+/* Cambiar un filtro no suma pasos al botón Atrás */
+function filtrar() {
+  history.replaceState(null, '', direccion());
+  dibujar();
+  if (estado.vista === 'dia') centrarDia();
+  if (scrollY > $('activos').offsetTop && !$('activos').hidden) scrollTo(0, document.querySelector('main').offsetTop - $('activos').offsetHeight);
 }
 function centrarDia() {
   const t = $(`tab-${estado.dia}`), c = $('dias');
@@ -502,17 +667,20 @@ function centrarDia() {
   actualizarFlechas();
 }
 function ir(vista, dia) {
-  const h = vista === 'dia' ? `#dia/${dia || estado.dia}` : `#${vista}`;
+  estado.vista = vista;
+  if (dia) estado.dia = dia;
+  estado.todas = vista === 'dia' && !dia && !!estado.texto;
+  const h = direccion();
+  if (dia) estado.dia = null;   // leerHash lo vuelve a poner y sabe que cambió
   if (location.hash === h) leerHash(); else location.hash = h;
 }
 function quitarFiltros() {
-  estado.cats.clear(); estado.gratis = false; estado.texto = ''; $('buscar').value = '';
-  document.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', 'false'));
-  dibujar();
+  estado.cats.clear(); estado.gratis = false; estado.todas = false; escribir(''); $('buscar').value = '';
+  filtrar();
 }
 
 const usadas = new Set([...EVENTOS, ...OBRAS].map(e => e.c));
-$('chips').innerHTML = Object.keys(LINEAS).filter(c => usadas.has(c)).map(c => `<button type="button" class="chip" aria-pressed="false" data-cat="${esc(c)}" style="${color(c)}"><span class="linea" aria-hidden="true">${LINEAS[c][0]}</span>${LINEAS[c][3]}</button>`).join('');
+$('chips').innerHTML = '<button class="chip texto" id="gratis" type="button" aria-pressed="false">Gratis</button>' + Object.keys(LINEAS).filter(c => usadas.has(c)).map(c => `<button type="button" class="chip" aria-pressed="false" data-cat="${esc(c)}" style="${color(c)}"><span class="linea" aria-hidden="true">${LINEAS[c][0]}</span>${LINEAS[c][3]}</button>`).join('');
 $('actualizado').textContent = `Actualizada el ${DATOS.actualizado}`;
 
 document.addEventListener('click', ev => {
@@ -523,16 +691,25 @@ document.addEventListener('click', ev => {
   else if (d.ir) { ir('dia', d.ir); scrollTo(0, 0); }
   else if (d.ubicar) ubicar(+d.ubicar);
   else if (d.grupo) { ir('varios'); setTimeout(() => $(`grupo-${d.grupo}`)?.scrollIntoView({ block: 'center' }), 60); }
-  else if (d.cat) { const si = !estado.cats.has(d.cat); estado.cats[si ? 'add' : 'delete'](d.cat); b.setAttribute('aria-pressed', si); dibujar(); }
-  else if ('limpiar' in d || b.id === 'limpiar') quitarFiltros();
-  else if (b.id === 'gratis') { estado.gratis = !estado.gratis; b.setAttribute('aria-pressed', estado.gratis); dibujar(); }
+  else if (d.cat) { estado.cats[estado.cats.has(d.cat) ? 'delete' : 'add'](d.cat); filtrar(); }
+  else if ('limpiar' in d) quitarFiltros();
+  else if (d.quitar) {
+    if (d.quitar === 'texto') { escribir(''); $('buscar').value = ''; estado.todas = false; }
+    else if (d.quitar === 'gratis') estado.gratis = false;
+    else estado.cats.delete(d.quitar);
+    filtrar();
+  }
+  else if ('todas' in d) { ir('dia'); scrollTo(0, 0); }
+  else if (d.salto) { const h = [...document.querySelectorAll('#lista-dia > h3')].find(x => x.textContent === d.salto); verMapa(false); h.scrollIntoView({ behavior: suave }); h.focus({ preventScroll: true }); }
+  else if (b.id === 'saltar') $(estado.vista === 'dia' ? 'panel-dia' : `v-${estado.vista}`).focus();
+  else if (b.id === 'gratis') { estado.gratis = !estado.gratis; filtrar(); }
   else if (b.id === 'alternar-mapa') verMapa(!$('cuerpo-dia').classList.contains('ver-mapa'));
   else if (b.id === 'tema') { const t = document.documentElement.dataset.tema === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.tema = localStorage.theme = t; }
 });
 $('dias').addEventListener('keydown', ev => {
   const paso = { ArrowRight: 1, ArrowLeft: -1 }[ev.key]; if (!paso) return;
   const d = DIAS[DIAS.indexOf(estado.dia) + paso]; if (!d) return;
-  ev.preventDefault(); history.replaceState(null, '', `#dia/${d}`); leerHash(); $(`tab-${d}`).focus();
+  ev.preventDefault(); const antes = estado.dia; estado.dia = d; const h = direccion(); estado.dia = antes; history.replaceState(null, '', h); leerHash(); $(`tab-${d}`).focus();
 });
 /* Tira de días con mouse: rueda, flechas y arrastre */
 const tira = $('dias');
@@ -568,7 +745,7 @@ for (const fin of ['pointerup', 'pointercancel']) addEventListener(fin, () => { 
 /* Soltar después de arrastrar no elige un día */
 tira.addEventListener('click', ev => { if (seArrastro) { ev.stopPropagation(); ev.preventDefault(); seArrastro = false; } }, true);
 let espera;
-$('buscar').addEventListener('input', ev => { clearTimeout(espera); espera = setTimeout(() => { estado.texto = plano(ev.target.value.trim()); dibujar(); }, 120); });
+$('buscar').addEventListener('input', ev => { clearTimeout(espera); espera = setTimeout(() => { escribir(ev.target.value); estado.todas = estado.vista === 'dia' && !!estado.texto; filtrar(); }, 120); });
 addEventListener('hashchange', leerHash);
 leerHash();
 </script>

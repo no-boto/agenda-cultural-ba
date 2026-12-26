@@ -1510,10 +1510,31 @@ def _url_segura(url: str) -> str:
     return url if re.match(r"https?://", url or "", re.I) else ""
 
 
+_PALABRAS_MENORES = {
+    "a", "al", "con", "de", "del", "e", "el", "en", "la", "las", "los", "o", "para", "por", "sin", "un", "una", "y",
+}
+
+
+def _sin_gritar(texto: str) -> str:
+    """'EL CAMARÍN DE LAS MUSAS' → 'El Camarín de las Musas'. Solo toca textos enteros en mayúsculas."""
+    if not texto.isupper():
+        return texto
+
+    def palabra(m: re.Match) -> str:
+        p = m.group(0)
+        if not re.search(r"[AEIOUÁÉÍÓÚÜ]", p) and len(p) > 1 or re.fullmatch(r"[IVX]{2,}", p):
+            return p  # siglas y números romanos
+        empieza = not re.search(r"\w", re.split(r"[:.,(|/]", texto[:m.start()])[-1])
+        return p.lower() if p.lower() in _PALABRAS_MENORES and not empieza else p.capitalize()
+
+    return re.sub(r"[^\W\d_]+", palabra, texto)
+
+
 def _evento_para_pagina(e: Evento) -> dict:
     """Versión compacta del evento para el JSON embebido en la página; omite lo vacío."""
     datos = {
-        "t": e.titulo,
+        # Un nombre corto en mayúsculas suele ser una marca ("NEMPLA"); una frase entera, no
+        "t": _sin_gritar(e.titulo) if len(e.titulo.split()) > 3 else e.titulo,
         "f": e.fecha.strftime("%Y-%m-%d") if e.fecha else "",
         "h": e.horario,
         "l": limpiar_lugar(e.lugar),
@@ -1546,7 +1567,9 @@ def datos_pagina(
             _evento_para_pagina(e) | ({"g": grupo_de[id(e)]} if id(e) in grupo_de else {}) for e in ordenados
         ],
         # Nominatim solo busca dentro de CABA: una obra sin ubicar suele ser de otra ciudad
-        "obras": [_evento_para_pagina(o) for o in obras if o.lat is not None],
+        "obras": [
+            _evento_para_pagina(o) | {"l": _sin_gritar(limpiar_lugar(o.lugar))} for o in obras if o.lat is not None
+        ],
     }
 
 

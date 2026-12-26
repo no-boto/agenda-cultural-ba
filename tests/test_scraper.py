@@ -870,3 +870,34 @@ def test_gratis_hasta_no_se_muestra_como_gratis_a_secas(monkeypatch):
 def test_pagina_lleva_gratis_hasta():
     e, = s.datos_pagina([Evento("A", "x", fecha=HOY, precio="$ 1", gratis_hasta="Gratis hasta las 2:00")], 30, [], HOY)["eventos"]
     assert e["libre"] == "Gratis hasta las 2:00"
+
+
+# --- Nombres en mayúsculas ---------------------------------------------------
+
+@pytest.mark.parametrize("original, esperado", [
+    ("EL CAMARÍN DE LAS MUSAS", "El Camarín de las Musas"),
+    ("KONZERT CAFÉ (PASEO LA PLAZA)", "Konzert Café (Paseo la Plaza)"),
+    ("TEATRO APOLO, TEATRO MAIPÚ", "Teatro Apolo, Teatro Maipú"),
+    ("ÍTACA, COMPLEJO TEATRAL", "Ítaca, Complejo Teatral"),
+    ("TIMBRE 4", "Timbre 4"),
+    ("CICLO DE CINE DEL CCK PARTE II", "Ciclo de Cine del CCK Parte II"),
+    ("Teatro San Martín", "Teatro San Martín"),
+    ("", ""),
+])
+def test_sin_gritar_nombres_de_sala(original, esperado):
+    assert s._sin_gritar(original) == esperado
+
+
+def test_la_pagina_no_grita_titulos_largos_pero_respeta_nombres_cortos():
+    def titulo(t):
+        return s._evento_para_pagina(Evento(titulo=t, fuente="x", fecha=HOY))["t"]
+    assert titulo("EL SAN MARTÍN EN LOS ‘80: REFUGIO, RESISTENCIA Y LIBERTAD") == \
+        "El San Martín en los ‘80: Refugio, Resistencia y Libertad"
+    assert titulo("SIXX F2F") == "SIXX F2F"
+    assert titulo("NEMPLA") == "NEMPLA"
+
+
+def test_las_salas_de_obras_en_cartel_no_van_en_mayusculas():
+    obra = Evento(titulo="Reset", fuente="x", lugar="TIMBRE 4", lat=-34.6, lng=-58.4)
+    datos = s.datos_pagina([], 30, [obra], HOY)
+    assert datos["obras"][0]["l"] == "Timbre 4"
