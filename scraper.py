@@ -1184,6 +1184,30 @@ MAX_OBRAS = 120
 MIN_EVENTOS = 50
 
 
+def recolectar(fuentes) -> list[Evento]:
+    """Lee cada fuente y, al final, reintenta una vez las que fallaron o vinieron vacías."""
+    eventos = []
+    pendientes = list(fuentes)
+    for ultimo_intento in (False, True):
+        fallidas = []
+        for nombre, leer in pendientes:
+            try:
+                nuevos, error = leer(), "0 eventos"
+            except Exception as exc:
+                nuevos, error = [], exc
+            if nuevos:
+                eventos += nuevos
+                print(f"[ok] {nombre}: {len(nuevos)} eventos")
+            elif ultimo_intento:
+                print(f"[aviso] {nombre}: {error}")
+            else:
+                fallidas.append((nombre, leer))
+        pendientes = fallidas
+        if pendientes and not ultimo_intento:
+            time.sleep(30)
+    return eventos
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dias", type=int, default=30)
@@ -1202,14 +1226,7 @@ def main():
         ("palacio_libertad", fetch_palacio_libertad),
     ]
 
-    eventos = []
-    for nombre, fn in fuentes:
-        try:
-            nuevos = fn()
-            eventos += nuevos
-            print(f"[ok] {nombre}: {len(nuevos)} eventos")
-        except Exception as e:
-            print(f"[aviso] {nombre} falló, se omite esa fuente: {e}")
+    eventos = recolectar(fuentes)
 
     ahora = ahora_ba()
     eventos = dedupe(expandir_fechas(eventos, ahora, args.dias))

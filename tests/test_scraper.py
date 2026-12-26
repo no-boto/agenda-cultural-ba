@@ -378,3 +378,22 @@ def test_efemerides_solo_argentinas(texto, esperado):
 
 def test_limpiar_lugar_quita_separadores_sueltos():
     assert s.limpiar_lugar("/ Teatro Presidente Alvear") == "Teatro Presidente Alvear"
+
+
+# --- Recolección -----------------------------------------------------------
+
+def test_recolectar_reintenta_fuentes_vacias_o_caidas(monkeypatch, capsys):
+    monkeypatch.setattr(s.time, "sleep", lambda _: None)
+    ev = Evento("Show", "x")
+    respuestas = {"vacia": [[], [ev]], "caida": [s.requests.ConnectionError("corte"), [ev]], "muerta": [[], []]}
+
+    def fuente(nombre):
+        def leer():
+            r = respuestas[nombre].pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        return nombre, leer
+
+    assert s.recolectar([fuente(n) for n in ("vacia", "caida", "muerta")]) == [ev, ev]
+    assert "[aviso] muerta: 0 eventos" in capsys.readouterr().out
