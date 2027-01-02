@@ -12,6 +12,7 @@ import json
 import time
 import argparse
 import unicodedata
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, asdict, replace
@@ -19,13 +20,15 @@ from typing import Optional
 from urllib.parse import urlparse
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 
 try:
     from zoneinfo import ZoneInfo
     TZ_BA = ZoneInfo("America/Argentina/Buenos_Aires")
 except Exception:
     TZ_BA = timezone(timedelta(hours=-3))
+
+warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)   # el sitemap de Qué Hay
 
 HEADERS = {
     "User-Agent": (
@@ -265,7 +268,7 @@ CATEGORIAS_PALABRAS: list[tuple[str, tuple[str, ...]]] = [
     )),
     ("Música y Recitales", (
         "recital", "recitales", "concierto", "musica", "banda", "show en vivo", "jazz", "rock",
-        "folklore", "tango", "sinfonica", "orquesta", "acustico", "opera",
+        "folklore", "tango", "milonga", "tributo", "sinfonica", "orquesta", "acustico", "opera",
     )),
     ("Cine y Audiovisual", (
         "cine", "pelicula", "proyeccion*", "audiovisual", "audiovisuales", "documental",
@@ -1172,6 +1175,93 @@ def fetch_moderno() -> list[Evento]:
     return _parsear_moderno(fetch_soup("https://museomoderno.org/agenda/"), hoy)
 
 
+# Qué Hay pide no usar su /api/: se leen el sitemap y las fichas, que son públicos.
+# El sitemap quita cada evento apenas empieza.
+PAUSA_QUEHAY = 0.5
+LECTORES_QUEHAY = 3   # unas 740 fichas por mes: cerca de 7 minutos
+
+
+def _categoria_quehay(titulo: str, descripcion: str, lugar: str, horario: str, entradas: str) -> str:
+    """La ficha no trae categoría: manda el título y luego la descripción, sin el nombre de la sala ("Café Berlín")."""
+    if re.search(r"\bferia(?:s|r)?\b", _sin_acentos(titulo)):
+        return "Ferias y Gastronomía"
+    for texto, texto_es_titulo in ((titulo, True), (descripcion, False)):
+        if lugar:
+            texto = re.sub(re.escape(lugar), " ", texto, flags=re.I)
+        # "Exposiciones y Conferencias" es un rubro de Passline que usan recitales de todo tipo
+        texto = re.sub(r"caf[eé] concert|exposiciones y conferencias", " ", texto, flags=re.I)
+        categoria = _categoria_por_palabras(texto)
+        # Un café o una cerveza nombrados al pasar en la descripción no hacen una feria
+        if categoria and (texto_es_titulo or categoria != "Ferias y Gastronomía"):
+            return categoria
+    de_noche = horario >= "23:00" or "" < horario < "05:00"
+    if de_noche and urlparse(entradas).netloc in ("www.passline.com", "venti.live"):
+        return "Fiestas y Electrónica"   # boliches que solo publican su nombre y la fecha
+    return "Cultura y Paseos"
+
+
+def _parsear_ficha_quehay(soup: BeautifulSoup, url: str) -> Optional[Evento]:
+    datos = _json_ld_evento(soup)
+    if not datos.get("name") or not datos.get("startDate"):
+        return None
+    inicio = datetime.fromisoformat(datos["startDate"].replace("Z", "+00:00"))
+    if inicio.tzinfo:
+        inicio = inicio.astimezone(TZ_BA).replace(tzinfo=None)
+    horario = inicio.strftime("%H:%M")
+    if horario == "00:00":   # así carga los "horario a confirmar"; las trasnoches van a las 23:55 o 23:59
+        horario = ""
+    lugar = datos.get("location") or {}
+    sala = limpiar_lugar(lugar.get("name") or "")
+    coords = lugar.get("geo") or {}
+    oferta = datos.get("offers") or {}
+    precio = oferta.get("price")
+    entradas = oferta.get("url") or ""
+    if urlparse(entradas).netloc == "quehay.site":   # sin ticketera, la oferta apunta a la misma ficha
+        entradas = ""
+    return Evento(
+        titulo=datos["name"][:130],
+        fuente="quehay.site",
+        categoria=_categoria_quehay(datos["name"], datos.get("description") or "", sala, horario, entradas),
+        fecha=inicio.replace(hour=0, minute=0, second=0, microsecond=0),
+        horario=horario,
+        lugar=sala,
+        direccion=limpiar_lugar((lugar.get("address") or {}).get("streetAddress") or ""),
+        precio=f"Desde $ {float(precio):,.0f}".replace(",", ".") if precio else "",
+        gratis=precio == 0,
+        entradas=entradas,
+        url=url,
+        lat=coords.get("latitude"),
+        lng=coords.get("longitude"),
+    )
+
+
+def fetch_quehay(dias: int) -> list[Evento]:
+    """Agenda de CABA de quehay.site. La dirección de cada ficha termina en la fecha: solo se leen las del período."""
+    hoy = ahora_ba().date()
+    desde, hasta = hoy.isoformat(), (hoy + timedelta(days=dias)).isoformat()
+    urls = []
+    for loc in fetch_soup("https://quehay.site/caba/sitemap.xml").select("loc"):
+        url = loc.get_text(strip=True)
+        m = re.search(r"/caba/evento/.*-(\d{4}-\d{2}-\d{2})$", url)
+        if m and desde <= m.group(1) <= hasta:
+            urls.append(url)
+
+    def leer(url: str):
+        try:
+            return _parsear_ficha_quehay(fetch_soup(url), url)
+        except Exception as exc:
+            return exc
+        finally:
+            time.sleep(PAUSA_QUEHAY)
+
+    with ThreadPoolExecutor(LECTORES_QUEHAY) as lectores:
+        resultados = list(lectores.map(leer, urls))
+    fallidas = [r for r in resultados if isinstance(r, Exception)]
+    if fallidas:
+        print(f"[aviso] quehay: {len(fallidas)} de {len(urls)} fichas no se pudieron leer ({fallidas[0]})")
+    return [r for r in resultados if isinstance(r, Evento)]
+
+
 def _parsear_complejo_teatral(soup: BeautifulSoup, hoy: datetime) -> list[Evento]:
     url_agenda = "https://complejoteatral.gob.ar/agenda/"
     eventos = []
@@ -1674,6 +1764,7 @@ def main():
         ("complejo_teatral", fetch_complejo_teatral),
         ("recoleta", fetch_recoleta),
         ("palacio_libertad", fetch_palacio_libertad),
+        ("quehay", lambda: fetch_quehay(args.dias)),
     ]
 
     eventos = recolectar(fuentes)

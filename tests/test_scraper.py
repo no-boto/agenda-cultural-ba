@@ -901,3 +901,73 @@ def test_las_salas_de_obras_en_cartel_no_van_en_mayusculas():
     obra = Evento(titulo="Reset", fuente="x", lugar="TIMBRE 4", lat=-34.6, lng=-58.4)
     datos = s.datos_pagina([], 30, [obra], HOY)
     assert datos["obras"][0]["l"] == "Timbre 4"
+
+
+# --- Qué Hay ---------------------------------------------------------------
+
+def _ficha_quehay(inicio="2027-01-02T17:00:00.000Z", oferta='"price":0,'):
+    return sopa(f"""<script type="application/ld+json">{{"@type":"WebSite","name":"Qué Hay"}}</script>
+<script type="application/ld+json">{{"@type":"Event","name":"Feria de Vinilos en Belgrano","startDate":"{inicio}",
+"location":{{"name":"Galpón de Tacuara de Belgrano","address":{{"streetAddress":"Av. Juramento 2781"}},
+"geo":{{"latitude":-34.564004,"longitude":-58.460101}}}},"offers":{{{oferta}"priceCurrency":"ARS"}}}}</script>""")
+
+
+def test_ficha_quehay_pasa_la_hora_utc_a_buenos_aires():
+    ev = s._parsear_ficha_quehay(_ficha_quehay(), "https://quehay.site/caba/evento/x")
+    assert (ev.titulo, ev.fecha, ev.horario, ev.categoria) == (
+        "Feria de Vinilos en Belgrano", datetime(2027, 1, 2), "14:00", "Ferias y Gastronomía")
+    assert (ev.lugar, ev.direccion, ev.lat, ev.gratis) == (
+        "Galpón de Tacuara de Belgrano", "Av. Juramento 2781", -34.564004, True)
+    # Las 21:30 de acá ya son el día siguiente en UTC
+    noche = s._parsear_ficha_quehay(_ficha_quehay("2027-01-03T00:30:00.000Z"), "u")
+    assert (noche.fecha, noche.horario) == (datetime(2027, 1, 2), "21:30")
+
+
+def test_ficha_quehay_medianoche_es_hora_sin_confirmar():
+    ev = s._parsear_ficha_quehay(_ficha_quehay("2027-01-23T03:00:00.000Z"), "u")
+    assert (ev.fecha, ev.horario) == (datetime(2027, 1, 23), "")
+
+
+@pytest.mark.parametrize("oferta, precio, gratis", [
+    ("", "", False),   # sin precio informado no se supone que es gratis
+    ('"price":8000,', "Desde $ 8.000", False),
+])
+def test_ficha_quehay_precio(oferta, precio, gratis):
+    ev = s._parsear_ficha_quehay(_ficha_quehay(oferta=oferta), "u")
+    assert (ev.precio, ev.gratis) == (precio, gratis)
+
+
+def test_quehay_lee_solo_el_periodo_y_tolera_fichas_caidas(monkeypatch, capsys):
+    base = "https://quehay.site/caba/evento/"
+    slugs = ["feria-de-vinilos-2027-01-02", "feria-rota-2027-01-03", "feria-del-libro-2027-04-22", "fiesta-2027-01-01"]
+    leidas = []
+
+    def fetch(url, timeout=20):
+        if url.endswith("sitemap.xml"):
+            return sopa("".join(f"<url><loc>{base}{x}</loc></url>" for x in slugs)
+                        + "<loc>https://quehay.site/caba/ferias</loc><loc>https://quehay.site/caba/venue/ba-ferial</loc>")
+        leidas.append(url.removeprefix(base))
+        if "rota" in url:
+            raise s.requests.HTTPError("500")
+        return _ficha_quehay()
+
+    monkeypatch.setattr(s, "fetch_soup", fetch)
+    monkeypatch.setattr(s.time, "sleep", lambda _: None)
+    monkeypatch.setattr(s, "ahora_ba", lambda: datetime(2027, 1, 2, 9))
+    assert [e.titulo for e in s.fetch_quehay(30)] == ["Feria de Vinilos en Belgrano"]
+    assert sorted(leidas) == slugs[:2]
+    assert "1 de 2 fichas" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("titulo, descripcion, lugar, horario, entradas, esperada", [
+    ("Feria de Vestuario de Tango Escenario", "", "Teatro El Fino", "15:00", "", "Ferias y Gastronomía"),
+    ("Walter Colonna en Café Berlín", "Walter Colonna en Café Berlín.", "Café Berlín", "20:30", "", "Cultura y Paseos"),
+    ("Dalia Gutmann", "Show de stand up", "Paseo La Plaza", "21:00", "", "Teatro y Artes Escénicas"),
+    ("Milonga: Super Vermu", "", "El Zorzal", "22:30", "", "Música y Recitales"),
+    ("Nix - Sábado 2", "", "Cabax", "23:55", "https://www.passline.com/eventos/nix", "Fiestas y Electrónica"),
+    ("Roberto Danelli", "En vivo en La Bohemia Café Concert, con cerveza", "La bohemia", "21:00", "", "Cultura y Paseos"),
+    ("Shaila + Asphix", "Exposiciones y Conferencias", "Groove", "19:00", "", "Cultura y Paseos"),
+    ("Merienda", "", "Armoza", "17:00", "https://www.passline.com/eventos/m", "Cultura y Paseos"),
+])
+def test_categoria_quehay(titulo, descripcion, lugar, horario, entradas, esperada):
+    assert s._categoria_quehay(titulo, descripcion, lugar, horario, entradas) == esperada
